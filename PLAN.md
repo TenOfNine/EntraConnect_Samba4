@@ -1,0 +1,158 @@
+# Plan: Desktop-Oberfläche und Fehlerbehebungen
+
+Stand: 10.12.2026. Grober Plan, noch nicht umgesetzt.
+
+## Ziel
+
+Ein Desktop-Programm auf der Sync-VM, das in einem Fenster vereint, was bei Microsoft
+Entra Connect auf Konfigurationsassistent und Synchronization Service Manager verteilt ist:
+
+- Konfiguration (`/etc/azureconf/azure.conf`) über einen Assistenten bearbeiten
+- zusätzliche Läufe starten (Delta, Full, Vorschau)
+- vergangene Läufe als Historie anzeigen
+
+Nutzer ist vorerst nur der Administrator, der sich an der VM anmeldet und das Programm
+dort startet. Es gibt keinen Webserver und keine eigene Anmeldung.
+
+Der bestehende Sync-Code wird nur so weit wie nötig geändert, damit Updates aus dem
+Original (tranquilit/AzureADConnect_Samba4) weiter übernommen werden können.
+
+## Festgelegte Entscheidungen
+
+| Thema | Entscheidung |
+|---|---|
+| Betriebssystem der neuen VM | Debian 13 mit Desktop. Laut README sind dort alle Abhängigkeiten als Debian-Pakete verfügbar. |
+| Start des Syncs | **systemd-Timer statt Cron**, siehe unten |
+| Oberfläche | Python mit Qt (PySide6, LGPL), angelehnt an das Aussehen von Entra Connect. Keine Microsoft-Namen oder -Logos. |
+| Fehlerbehebungen | Beide gefundenen Fehler, nur im Fork |
+| Git | Arbeit in einem eigenen Branch, nicht direkt in `main` |
+
+### Start des Syncs: systemd-Timer
+
+- Template-Unit `entra-sync@.service` (`Type=oneshot`) mit den Instanzen
+  - `entra-sync@delta.service`: normaler Lauf
+  - `entra-sync@full.service`: Lauf mit `--force`
+  - `entra-sync@preview.service`: Lauf mit `--dryrun`
+- `entra-sync.timer` startet `entra-sync@delta.service` alle 30 Minuten
+  (`OnCalendar=*:0/30`, `Persistent=true`).
+- `--service-mode` wird nicht mehr verwendet. Die Wartezeit regelt der Timer.
+
+Vorteile gegenüber Cron:
+- Die UI kann den nächsten geplanten Lauf direkt bei systemd abfragen.
+- Ausgaben landen im Journal.
+- Einen Lauf von Hand startet man genauso wie den geplanten.
+
+Damit sich zwei Läufe nicht überschneiden (z. B. Timer und ein Full-Lauf aus der UI),
+bekommt `run_sync.py` zusätzlich eine Sperrdatei (siehe Schritt 2).
+
+### Rechte
+
+Der Sync braucht root-Rechte. Ein Qt-Programm als root zu starten ist unter Linux
+unpraktisch, unter Wayland meist gar nicht möglich. Vorschlag:
+
+- Das Programm läuft unter dem normalen Benutzerkonto.
+- Lesen: Konfiguration, Protokoll und SQLite-Datei gehören der Gruppe `entrasync`, die
+  lesen darf. Der Administrator ist Mitglied dieser Gruppe.
+- Läufe starten: Eine polkit-Regel erlaubt Mitgliedern von `entrasync`, die Units
+  `entra-sync@*.service` ohne Passwort zu starten.
+- Konfiguration speichern und OU-Baum aus Samba lesen: Ein kleines Hilfsprogramm, das
+  über `pkexec` mit root-Rechten läuft und nach dem Passwort fragt.
+
+## Arbeitsschritte
+
+### 1. Fehler beheben (je ein eigener Commit)
+
+- **Löschungen von Geräten:** In `AdConnect.generate_all_dict()` beendet ein `return None`
+  (`libsync.py:141`) die Funktion, bevor die Geräte aus Entra gelesen werden. Danach wird
+  `user[...]` statt `device[...]` verwendet (`libsync.py:154`). Folge: Ohne
+  `calculate_deletions_based_on_last_sync=True` werden in Samba gelöschte Computer in
+  Entra nicht entfernt.
+- **Absturz bei Callbacks:** In `libsync.py:422`, `:470` und `:509` wird
+  `data['SourceAnchor']` gelesen, bevor geprüft wird, ob der Callback `None`
+  zurückgegeben hat. Laut README soll `None` das Objekt überspringen. Stattdessen bricht
+  der Lauf ab.
+
+### 2. Kleine Erweiterungen in `run_sync.py`
+
+- Einträge `run_start` und `run_end` im JSON-Protokoll, mit Lauf-ID, Auslöser
+  (Timer, UI, Kommandozeile), Modus (Delta, Full, Vorschau), Dauer und Zählern
+  (hinzugefügt/aktualisiert, gelöscht, Hash-Übertragungen, Fehler).
+- **Vorschau-Läufe ebenfalls ins Protokoll schreiben:** Bisher gehen die Ausgaben bei
+  `dry_run` nur auf die Konsole (stdout), nicht in die Protokolldatei. Sie würden in der
+  Historie fehlen. Künftig gehen sie zusätzlich in die Datei und sind über den Modus als
+  Vorschau erkennbar.
+- Sperrdatei (`flock`): Läuft bereits ein Sync, bricht ein zweiter mit einem
+  Protokolleintrag ab.
+- Neuer Parameter `--trigger` für den Auslöser.
+
+### 3. Grundgerüst des Programms
+
+- Ordner `ui/` im Repository
+- Hauptfenster mit Navigationsleiste links
+- Funktionen zum Lesen von Konfiguration, Protokoll und SQLite-Datei sowie zur Abfrage
+  von systemd
+
+### 4. Bereiche des Programms
+
+| Bereich | Inhalt |
+|---|---|
+| Übersicht | Tenant, Domäne, aktive Funktionen, Staging-Modus (`dry_run`) an/aus, letzter Lauf mit Ergebnis, nächster geplanter Lauf |
+| Konfiguration | Assistent, siehe unten |
+| Läufe | Delta, Full oder Vorschau starten, mit Live-Protokoll |
+| Historie | Läufe mit Zählern; per Klick Details und Fehler eines Laufs |
+| Objekte | Suche in der SQLite-Datei: Benutzer, Gruppen, Geräte mit den zuletzt gesendeten Attributen und Zeitpunkten |
+
+**Seiten des Assistenten:**
+
+1. Verbindung zu Entra: `azureadname`, `tenant_id`, `entra_aba_dir`, `proxy`, `verify`,
+   `token_retry_*`
+2. Verbindung zu Samba: `url`, `pathsmbconf`, optional `user_ad`/`password_ad`
+3. Filter nach OU: OU-Baum mit Häkchen, getrennt für Benutzer, Gruppen und Computer
+   (`basedn_*`), dazu optional `custom_filter_*`
+4. Eindeutige Identifizierung: `SourceAnchorAttr`, `write_msDSConsistencyGuid_if_empty`,
+   `use_msDSConsistencyGuid_if_exist`, `alternate_login_id_attr`. Mit deutlicher
+   Warnung, weil eine Änderung am Source Anchor zu Löschungen und Neuanlagen in Entra führt.
+5. Optionale Funktionen: Password-Hash-Sync, Geräte/Hybrid Join (`sync_device`,
+   `create_service_connection_point`), Seamless SSO, `do_delete`,
+   `calculate_deletions_based_on_last_sync`, `warning_duplicate_mail_value`
+6. Erweitert: `dbpath`, `logfile`, `folder_callback_python`
+7. Zusammenfassung: Vergleich alt/neu, Sicherungskopie, speichern. Kommentare in der
+   Datei bleiben erhalten (das Python-Modul `configparser` würde sie löschen).
+
+**Historie aus der Zeit vor Schritt 2:** Alte Protokolleinträge haben keine Start- und
+Ende-Markierung. Sie werden anhand der Zeitlücken in Läufe aufgeteilt. Bei 30 Minuten
+Abstand zwischen den Läufen ist das zuverlässig.
+
+### 5. Seamless SSO (optional)
+
+Das Passwort des Kontos `AZUREADSSOACC` lässt sich heute nur erneuern, wenn das Skript
+von Hand im Terminal läuft (Anmeldung per Gerätecode). Das Programm könnte diesen Schritt
+per Knopfdruck anbieten.
+
+### 6. Installation und Umzug auf die neue VM
+
+- Debian-Pakete, Unit-Dateien, Timer, polkit-Regel, Gruppe, Starter im Anwendungsmenü
+- Umzug von der alten VM. Folgendes muss mitkommen, sonst schickt der erste Lauf alles
+  neu oder rechnet Löschungen falsch:
+  - `/etc/azureconf/azure.conf`
+  - Zertifikatsordner (`entra_aba_dir`, Standard `/root/entra_aba`)
+  - SQLite-Datei (`dbpath`, Standard `/root/last_send_azuread.db`)
+  - optional das bisherige Protokoll (`/var/log/azure_ad_sync`) für die Historie
+  - der Callback-Ordner, falls verwendet
+- Den Sync auf der alten VM vorher abschalten, damit nie zwei Systeme gleichzeitig
+  synchronisieren.
+- README-Abschnitt
+
+### 7. Tests
+
+- Automatische Tests für das Lesen und Schreiben der Konfiguration (Kommentare bleiben
+  erhalten), das Auswerten des Protokolls und das Aufteilen in Läufe
+- Start-Test der Oberfläche ohne Bildschirm (Qt `offscreen`)
+- Test auf der VM durch den Administrator, zuerst im Vorschau-Modus
+
+## Offene Punkte
+
+- Sprache der Oberfläche: Deutsch, Englisch oder beides?
+- Vorschlag zu den Rechten (Abschnitt „Rechte“) bestätigen
+- Prüfen, ob PySide6 in Debian 13 als Paket vorliegt. Sonst Installation per `pip` in
+  der vorhandenen virtuellen Umgebung.
