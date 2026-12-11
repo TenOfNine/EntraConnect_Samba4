@@ -138,20 +138,54 @@ class AdConnect():
                 continue
             self.dict_az_group[group["onPremisesImmutableId"]] = group
 
-        return None
+        if self.sync_device:
+            self.dict_az_devices = self.get_dict_az_devices()
+
+    def get_dict_az_devices(self):
+        """Return the devices Entra holds as synchronized from on-premises, by SourceAnchor.
+
+        They come from the Entra synchronization objects (ReadBackAzureADSyncObjects),
+        whose CloudAnchor starts with "Device_". Unlike the Graph "devices" endpoint,
+        this needs no Graph permission beyond what the application already has.
+        """
+        self.connect()
+        result = {}
         try:
-            list_devices = self.az.list_devices(select="onPremisesImmutableId,id")
+            sync_objects = self.az.get_syncobjects(False)
         except Exception as e:
             if 'Identity synchronization is not yet activated for this company' in str(e):
-                list_devices = []
+                sync_objects = []
             else:
                 raise
 
-        if self.sync_device:
-            for device in list_devices:
-                if not device.get('onPremisesImmutableId'):
-                    continue
-                self.dict_az_devices[user["onPremisesImmutableId"]] = device
+        if isinstance(sync_objects, dict):
+            sync_objects = [sync_objects]
+
+        for entry in sync_objects:
+            if not isinstance(entry, dict):
+                continue
+            properties = (entry.get('b:PropertyValues') or {}).get('c:KeyValueOfstringanyType') or []
+            if isinstance(properties, dict):
+                properties = [properties]
+            values = {}
+            for prop in properties:
+                value = prop.get('c:Value')
+                if isinstance(value, dict):
+                    value = value.get('#text')
+                values[prop.get('c:Key')] = value
+
+            cloudanchor = values.get('CloudAnchor') or ''
+            sourceanchor = values.get('SourceAnchor')
+            if not cloudanchor.startswith('Device_') or not sourceanchor:
+                continue
+            result[sourceanchor] = {'SourceAnchor': sourceanchor,
+                                    'CloudAnchor': cloudanchor,
+                                    'displayName': values.get('DisplayName'),
+                                    'usertype': 'Device'}
+
+        write_log_json_data('entra_synchronized_devices', {'source': 'ReadBackAzureADSyncObjects',
+                                                           'count': len(result)})
+        return result
 
     def send_hashnt(self,hashnt,sourceanchor):
         self.connect()

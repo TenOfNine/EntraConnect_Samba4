@@ -63,17 +63,29 @@ unpraktisch, unter Wayland meist gar nicht möglich. Vorschlag:
 
 ## Arbeitsschritte
 
-### 1. Fehler beheben (je ein eigener Commit)
+### 1. Fehler beheben (erledigt)
 
-- **Löschungen von Geräten:** In `AdConnect.generate_all_dict()` beendet ein `return None`
-  (`libsync.py:141`) die Funktion, bevor die Geräte aus Entra gelesen werden. Danach wird
-  `user[...]` statt `device[...]` verwendet (`libsync.py:154`). Folge: Ohne
-  `calculate_deletions_based_on_last_sync=True` werden in Samba gelöschte Computer in
-  Entra nicht entfernt.
-- **Absturz bei Callbacks:** In `libsync.py:422`, `:470` und `:509` wird
-  `data['SourceAnchor']` gelesen, bevor geprüft wird, ob der Callback `None`
-  zurückgegeben hat. Laut README soll `None` das Objekt überspringen. Stattdessen bricht
-  der Lauf ab.
+- **Absturz bei Callbacks** (Commit `abb54c4`): `data['SourceAnchor']` wurde gelesen,
+  bevor geprüft wurde, ob der Callback `None` zurückgegeben hat. Laut README soll `None`
+  das Objekt überspringen; stattdessen brach der Lauf ab.
+- **Löschungen von Geräten:** Das Original hatte das Auflisten der Geräte aus Entra am
+  03.11.2024 bewusst abgeschaltet („Delete device not work“). Der Weg über Microsoft
+  Graph braucht `Device.Read.All`, das die Anwendung nicht hat. Neu: Die Geräte werden aus
+  den Synchronisationsobjekten von Entra gelesen (`ReadBackAzureADSyncObjects`,
+  CloudAnchor beginnt mit `Device_`). Dafür sind keine neuen Rechte nötig. Jeder Lauf
+  schreibt die Anzahl als Eintrag `entra_synchronized_devices` ins Protokoll.
+  - **Auf der VM prüfen, bevor echte Läufe Geräte löschen dürfen:** erst Vorschau-Lauf
+    (`--dryrun`). Die Anzahl in `entra_synchronized_devices` und die `delete`-Einträge
+    für Geräte müssen plausibel sein.
+  - Mit `calculate_deletions_based_on_last_sync=True` nimmt das Skript, wie schon für
+    Benutzer und Gruppen, weiterhin die SQLite-Datei statt der Daten aus Entra.
+
+### Später zu entscheiden: Schutz vor versehentlichen Löschungen
+
+Entra Connect bricht einen Lauf ab, wenn er mehr als eine einstellbare Anzahl Objekte
+löschen würde (Standard 500, „prevent accidental deletes“). Dieses Projekt hat keine
+solche Grenze. Sie ließe sich für alle Objekttypen einbauen und in der Oberfläche
+einstellen.
 
 ### 2. Kleine Erweiterungen in `run_sync.py`
 
