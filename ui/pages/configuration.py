@@ -103,6 +103,16 @@ class ConfigurationPage(Page):
                 box.addWidget(styled_label(f.help, "muted"))
             form.addRow(f.label + ":" if f.kind != "bool" else "", box)
         layout.addLayout(form)
+        if step.title == "Connect to Samba":
+            row = QHBoxLayout()
+            test = QPushButton("Test connection")
+            test.clicked.connect(self._test_samba)
+            row.addWidget(test)
+            row.addStretch()
+            layout.addLayout(row)
+            self.samba_result = styled_label("Checks the settings above, including unsaved changes, and counts "
+                                             "what would be synchronized with the current filters.", "muted")
+            layout.addWidget(self.samba_result)
         layout.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -257,7 +267,43 @@ class ConfigurationPage(Page):
         if QMessageBox.question(self, "Discard changes", "Reload the settings from the file?") == QMessageBox.Yes:
             self._load()
 
+    def _test_samba(self):
+        self.samba_result.setProperty("class", "muted")
+        self.samba_result.setText("Testing…")
+        self.samba_result.repaint()
+        try:
+            r = privileged.samba_test(self._new_doc(), self.ctx.conf_path)
+        except (privileged.HelperError, ValueError) as e:
+            r = {"connected": False, "error": str(e)}
+        if not r.get("connected"):
+            text, cls = f"Connection failed: {r.get('error', 'unknown error')}", "error"
+        else:
+            lines = [f"Connected to {r.get('domain', '')} ({r.get('url')})."]
+            for kind in ("users", "groups", "computers"):
+                if r.get(kind) is None:
+                    lines.append(f"{kind.capitalize()}: search failed: {r.get(kind + '_error')}")
+                else:
+                    lines.append(f"{kind.capitalize()} found with the current filters: {r[kind]}")
+            access = r.get("password_access")
+            if access is None:
+                lines.append("Password hashes: not checked, no user found.")
+            elif access:
+                lines.append(f"Password hashes: readable (checked with {r['password_check_account']}).")
+            else:
+                lines.append(f"Password hashes: NOT readable with this account ({r.get('password_error', 'no value')}). "
+                             "Password hash synchronization needs the right to replicate directory changes.")
+            failed = access is False or any(r.get(k) is None for k in ("users", "groups", "computers"))
+            text, cls = "\n".join(lines), "warning" if failed else "ok"
+        self.samba_result.setProperty("class", cls)
+        self.samba_result.setText(text)
+        self.samba_result.style().unpolish(self.samba_result)
+        self.samba_result.style().polish(self.samba_result)
+
     def _browse(self, line):
+        key = (self._get(schema.FIELDS["url"]), self._get(schema.FIELDS["user_ad"]),
+               self._get(schema.FIELDS["password_ad"]), self._get(schema.FIELDS["pathsmbconf"]))
+        if getattr(self, "ous_key", None) != key:
+            self.ous, self.ous_key = None, key
         if self.ous is None:
             try:
                 self.ous = privileged.list_ous(self._new_doc(), self.ctx.conf_path)

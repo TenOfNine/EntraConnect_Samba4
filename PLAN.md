@@ -121,11 +121,18 @@ einstellen.
 Noch nicht auf einer echten VM getestet: Start über systemd, `pkexec` und polkit
 (kommen mit Schritt 6), Darstellung mit echtem Desktop.
 
-### 5. Seamless SSO (optional)
+### 5. Entra-Anmeldung, Seamless SSO und Samba-Test (erledigt, auf der VM noch zu testen)
 
-Das Passwort des Kontos `AZUREADSSOACC` lässt sich heute nur erneuern, wenn das Skript
-von Hand im Terminal läuft (Anmeldung per Gerätecode). Das Programm könnte diesen Schritt
-per Knopfdruck anbieten.
+- Seite „Microsoft Entra“: Zertifikatsstatus (aus dem Eintrag `entra_certificate`, den jeder
+  Lauf schreibt, oder per „Read current status“) und Aufgaben mit Gerätecode-Anmeldung:
+  Set up, Verify, Renew certificate, Enable directory synchronization, Renew SSO password.
+  Läuft als root über `ui/helper.py entra-action` in einem Pseudo-Terminal
+  (`ui/entra_actions.py`), weil das Submodul sich nur interaktiv anmeldet.
+- Übersicht warnt ab 14 Tagen Restlaufzeit des Zertifikats.
+- Assistent, Schritt „Connect to Samba“: „Test connection“ mit den noch nicht gespeicherten
+  Werten (Verbindung, Anzahl Objekte, Lesbarkeit der Passwort-Hashes).
+- Abgelaufenes Zertifikat: keine getestete Wiederherstellung möglich, README beschreibt das.
+- Nicht getestet: Anmeldung gegen einen echten Tenant, Samba-Test über LDAP gegen die Synology.
 
 ### 6. Installation und Umzug (erledigt, auf der VM noch zu testen)
 

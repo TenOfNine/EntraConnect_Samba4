@@ -79,6 +79,20 @@ systemctl enable --now entra-sync.timer
 
 `install.sh --enable-timer` does the same, unless it finds a cron job or another service that still starts `run_sync`.
 
+## Microsoft Entra tasks in the interface
+
+The page "Microsoft Entra" shows the application identity (from the last run's log) and runs, as root, the tasks that need an administrator sign-in or the certificate: set up the application identity, verify, renew the certificate, enable directory synchronization in the tenant (once, before the first run) and renew the seamless single sign-on password (every 30 days while it is enabled). Sign-in uses a device code: the interface shows the code and opens the sign-in page. The same tasks work in a terminal:
+
+```
+python3 -m ui.entra_actions verify /etc/azureconf/azure.conf
+```
+
+In "Configuration", step "Connect to Samba", "Test connection" checks the connection with the entered values, counts the users, groups and computers the current filters find and checks that a password hash can be read (on a member server this needs the right to replicate directory changes).
+
+## Expired Entra certificate
+
+The certificate in `entra_aba_dir` is valid for 90 days. Each run renews it when fewer than 30 days are left; the overview warns from 14 days. Renewal proves possession of the current key, so an expired certificate cannot be renewed: runs then fail with "PFX certificate expired: administrator intervention is required". Neither this project nor its submodule offers a tested way to recover; keep the synchronization running and act on the warning. Do not delete `entra_aba_dir` or the application in Entra to start over without understanding the consequences for synchronized objects.
+
 ## Moving to a new host
 
 1. Stop synchronization on the old host (cron job, service or timer). Two hosts must never synchronize the same tenant at the same time.

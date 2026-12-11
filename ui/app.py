@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QMainWindow, QS
 
 from . import APP_NAME
 from .pages.configuration import ConfigurationPage
+from .pages.entra import EntraPage
 from .pages.history import HistoryPage
 from .pages.objects import ObjectsPage
 from .pages.overview import OverviewPage
@@ -45,6 +46,7 @@ class MainWindow(QMainWindow):
         self.pages = [
             ("Overview", OverviewPage(ctx)),
             ("Configuration", ConfigurationPage(ctx)),
+            ("Microsoft Entra", EntraPage(ctx)),
             ("Run synchronization", RunPage(ctx)),
             ("History", HistoryPage(ctx)),
             ("Objects", ObjectsPage(ctx)),
