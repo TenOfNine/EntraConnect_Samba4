@@ -6,6 +6,7 @@ from . import APP_NAME
 from .pages.base import PlaceholderPage
 from .pages.history import HistoryPage
 from .pages.overview import OverviewPage
+from .pages.run import RunPage
 
 
 class MainWindow(QMainWindow):
@@ -43,7 +44,7 @@ class MainWindow(QMainWindow):
         self.pages = [
             ("Overview", OverviewPage(ctx)),
             ("Configuration", PlaceholderPage(ctx, "Configuration", "Change the synchronization settings step by step.")),
-            ("Run synchronization", PlaceholderPage(ctx, "Run synchronization", "Start a delta, full or preview run.")),
+            ("Run synchronization", RunPage(ctx)),
             ("History", HistoryPage(ctx)),
             ("Objects", PlaceholderPage(ctx, "Objects", "Search the objects sent to Microsoft Entra.")),
         ]
