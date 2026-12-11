@@ -26,8 +26,18 @@ logging.getLogger("adal-python").setLevel(logging.WARN)
 logger = logging.getLogger("azure_ad_sync")
 logger.setLevel(logging.INFO)
 
+# Set by run_sync.py for the duration of one run: run_id and dry_run are added
+# to every log entry, so entries can be grouped by run and preview runs told apart.
+log_context = {}
+# Number of log entries per type in the current run, reported in run_end.
+log_counters = {}
+
 def write_log_json_data(action,data):
-    logger.info(json.dumps({'type':action,'timestamp': str(datetime.datetime.utcnow()),'data':data}))
+    record = {'type':action,'timestamp': str(datetime.datetime.utcnow())}
+    record.update(log_context)
+    record['data'] = data
+    log_counters[action] = log_counters.get(action, 0) + 1
+    logger.info(json.dumps(record))
 
 def generate_password(length=127):
     special_chars = "!#$%()*+,-./:;=?@[\\]^_{|}~"
