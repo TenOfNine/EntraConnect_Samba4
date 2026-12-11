@@ -11,6 +11,9 @@ QMainWindow, #content {{ background: #ffffff; }}
 #nav::item {{ padding: 9px 16px; border-left: 3px solid transparent; }}
 #nav::item:hover {{ background: #edebe9; }}
 #nav::item:selected {{ background: #ffffff; color: #201f1e; border-left: 3px solid {ACCENT}; font-weight: 600; }}
+#steps {{ background: #ffffff; border: none; border-right: 1px solid #e1dfdd; outline: none; }}
+#steps::item {{ padding: 6px 10px; color: #605e5c; }}
+#steps::item:selected {{ background: #ffffff; color: {ACCENT}; font-weight: 600; }}
 #pageTitle {{ font-size: 16pt; font-weight: 600; color: {ACCENT}; }}
 #pageSubtitle {{ color: #605e5c; }}
 QGroupBox {{ border: 1px solid #e1dfdd; border-radius: 4px; margin-top: 14px; padding: 10px; }}

@@ -55,3 +55,11 @@ class SchemaTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DefaultTest(unittest.TestCase):
+    def test_default_choice_not_written(self):
+        doc = example()
+        schema.apply(doc, schema.FIELDS["alternate_login_id_attr"], "userPrincipalName")
+        schema.apply(doc, schema.FIELDS["token_retry_sleep"], "60")
+        self.assertEqual(doc.text(), example().text())

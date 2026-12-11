@@ -55,7 +55,7 @@ STEPS = [
              Field("basedn_group", "Base DN for groups", kind="dnlist"),
              Field("basedn_computer", "Base DN for computers", kind="dnlist"),
              Field("custom_filter_user", "Extra LDAP filter for users",
-                   help="For example (memberof:1.2.840.113556.1.4.1941:=CN=sync,OU=Groups,DC=example,DC=lan)"),
+                   help="Added to the search, for example to synchronize only members of a group (see README)."),
              Field("custom_filter_group", "Extra LDAP filter for groups"),
              Field("custom_filter_computer", "Extra LDAP filter for computers"),
          ]),
@@ -140,6 +140,8 @@ def apply(doc, f, value):
             doc.set(f.key, bool(value))
         return
     value = value.strip()
+    if not doc.has(f.key) and f.default is not None and value == str(f.default):
+        return      # the default is already in effect
     if not value and not f.keep_empty:
         if doc.has(f.key):
             doc.unset(f.key)

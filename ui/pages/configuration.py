@@ -1,0 +1,269 @@
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea,
+                               QStackedWidget, QVBoxLayout, QWidget)
+
+from ..core import config, privileged, schema
+from .base import Page, styled_label
+from .common import make_table, set_rows
+
+
+class OuDialog(QDialog):
+    """Pick OUs from the domain; returns them joined by |, as basedn_* expects."""
+
+    def __init__(self, dns, selected, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Select organizational units")
+        self.resize(560, 480)
+        layout = QVBoxLayout(self)
+        layout.addWidget(styled_label("Objects in the checked containers and everything below them are "
+                                      "synchronized. Check none to use the default.", "muted"))
+        self.list = QListWidget()
+        chosen = {s.strip().lower() for s in selected}
+        base_depth = min(len(dn.split(",")) for dn in dns) if dns else 0
+        for dn in dns:
+            item = QListWidgetItem("    " * (len(dn.split(",")) - base_depth) + dn.split(",")[0] + f"   ({dn})")
+            item.setData(Qt.UserRole, dn)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked if dn.lower() in chosen else Qt.Unchecked)
+            self.list.addItem(item)
+        layout.addWidget(self.list)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def value(self):
+        items = (self.list.item(i) for i in range(self.list.count()))
+        return "|".join(i.data(Qt.UserRole) for i in items if i.checkState() == Qt.Checked)
+
+
+class ConfigurationPage(Page):
+    title = "Configuration"
+    subtitle = ("Change the synchronization settings step by step. Nothing is written until you save on the "
+                "last step; the previous file is kept as a backup.")
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(ctx, parent)
+        self.widgets = {}
+        self.loaded = False
+        self.ous = None
+
+        body = QHBoxLayout()
+        self.steps = QListWidget(objectName="steps")
+        self.steps.setFixedWidth(230)
+        self.steps.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.stack = QStackedWidget()
+        body.addWidget(self.steps)
+        body.addWidget(self.stack, 1)
+        self.layout_.addLayout(body, 1)
+
+        for step in schema.STEPS:
+            self.steps.addItem(step.title)
+            self.stack.addWidget(self._step_page(step))
+        self.steps.addItem("Ready to save")
+        self.stack.addWidget(self._summary_page())
+        self.steps.currentRowChanged.connect(self._go)
+
+        self.error = styled_label("", "error")
+        self.layout_.addWidget(self.error)
+        bar = QHBoxLayout()
+        self.discard = QPushButton("Discard changes")
+        self.discard.clicked.connect(self._discard)
+        bar.addWidget(self.discard)
+        bar.addStretch()
+        self.prev = QPushButton("Previous")
+        self.prev.clicked.connect(lambda: self.steps.setCurrentRow(self.steps.currentRow() - 1))
+        self.next = QPushButton("Next")
+        self.next.setProperty("primary", True)
+        self.next.clicked.connect(self._next)
+        bar.addWidget(self.prev)
+        bar.addWidget(self.next)
+        self.layout_.addLayout(bar)
+
+    # Building
+
+    def _step_page(self, step):
+        inner = QWidget()
+        layout = QVBoxLayout(inner)
+        title = QLabel(step.title)
+        title.setStyleSheet("font-size: 13pt; font-weight: 600;")
+        layout.addWidget(title)
+        layout.addWidget(styled_label(step.description, "muted"))
+        form = QFormLayout()
+        form.setVerticalSpacing(4)
+        form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        for f in step.fields:
+            widget, editor = self._editor(f)
+            self.widgets[f.key] = editor
+            box = QVBoxLayout()
+            box.setSpacing(1)
+            box.addWidget(widget)
+            if f.help:
+                box.addWidget(styled_label(f.help, "muted"))
+            form.addRow(f.label + ":" if f.kind != "bool" else "", box)
+        layout.addLayout(form)
+        layout.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner.setObjectName("stepPage")
+        scroll.setStyleSheet("QScrollArea, #stepPage { background: #ffffff; }")
+        scroll.setWidget(inner)
+        return scroll
+
+    def _editor(self, f):
+        if f.kind == "bool":
+            box = QCheckBox(f.label)
+            return box, box
+        if f.kind == "choice":
+            combo = QComboBox()
+            combo.setEditable(True)
+            combo.addItems(f.choices)
+            return combo, combo
+        line = QLineEdit()
+        if f.kind == "password":
+            line.setEchoMode(QLineEdit.Password)
+        if f.default not in (None, ""):
+            line.setPlaceholderText(f"Default: {f.default}")
+        if f.kind != "dnlist":
+            return line, line
+        line.setPlaceholderText("Default: the whole domain")
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(line, 1)
+        browse = QPushButton("Browse…")
+        browse.clicked.connect(lambda: self._browse(line))
+        h.addWidget(browse)
+        return row, line
+
+    def _summary_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        title = QLabel("Ready to save")
+        title.setStyleSheet("font-size: 13pt; font-weight: 600;")
+        layout.addWidget(title)
+        self.summary_note = styled_label("", "muted")
+        layout.addWidget(self.summary_note)
+        self.warnings = styled_label("", "warning")
+        layout.addWidget(self.warnings)
+        self.changes = make_table(["Setting", "Current value", "New value"])
+        layout.addWidget(self.changes, 1)
+        return page
+
+    # Values
+
+    def _get(self, f):
+        w = self.widgets[f.key]
+        if f.kind == "bool":
+            return w.isChecked()
+        if f.kind == "choice":
+            return w.currentText()
+        return w.text()
+
+    def _set(self, f, value):
+        w = self.widgets[f.key]
+        if f.kind == "bool":
+            w.setChecked(bool(value))
+        elif f.kind == "choice":
+            w.setCurrentText(value or (f.default or ""))
+        else:
+            w.setText(value)
+
+    def _load(self):
+        self.ctx.reload()
+        for f in schema.FIELDS.values():
+            self._set(f, schema.current_value(self.ctx.doc, f))
+        self.loaded = True
+        self.steps.setCurrentRow(0)
+        self._go(0)
+
+    def _new_doc(self):
+        doc = config.ConfigDocument(self.ctx.doc.text(), self.ctx.conf_path)
+        for f in schema.FIELDS.values():
+            schema.apply(doc, f, self._get(f))
+        return doc
+
+    def _errors(self, steps):
+        return [e for step in steps for f in step.fields for e in [schema.validate(f, self._get(f))] if e]
+
+    # Navigation
+
+    def refresh(self):
+        if not self.loaded:
+            self._load()
+        self.error.setText(self.ctx.conf_error)
+
+    def _go(self, row):
+        self.stack.setCurrentIndex(row)
+        last = row == len(schema.STEPS)
+        self.prev.setEnabled(row > 0)
+        self.next.setText("Save" if last else "Next")
+        self.error.setText("")
+        if last:
+            self._fill_summary()
+
+    def _next(self):
+        row = self.steps.currentRow()
+        if row < len(schema.STEPS):
+            errors = self._errors([schema.STEPS[row]])
+            if errors:
+                self.error.setText(" ".join(errors))
+                return
+            self.steps.setCurrentRow(row + 1)
+        else:
+            self._save()
+
+    def _fill_summary(self):
+        errors = self._errors(schema.STEPS)
+        new = self._new_doc()
+        diff = self.ctx.doc.diff(new)
+        hidden = {"password_ad"}
+        set_rows(self.changes, [[key, "••••" if key in hidden and old else old if old is not None else "(not set)",
+                                 "••••" if key in hidden and value else value if value is not None else "(not set)"]
+                                for key, old, value in diff])
+        warn = schema.warnings(self.ctx.doc, new)
+        self.warnings.setText("\n".join("⚠ " + w for w in warn))
+        self.warnings.setVisible(bool(warn))
+        if errors:
+            self.summary_note.setText("Fix these first: " + " ".join(errors))
+        elif not diff:
+            self.summary_note.setText("Nothing has changed.")
+        else:
+            self.summary_note.setText(f"{len(diff)} settings change in {self.ctx.conf_path}. Saving asks for "
+                                      "your password if the file belongs to root.")
+        self.next.setEnabled(bool(diff) and not errors)
+
+    def _save(self):
+        new = self._new_doc()
+        warn = schema.warnings(self.ctx.doc, new)
+        if warn and QMessageBox.warning(self, "Save configuration", "\n\n".join(warn) + "\n\nSave anyway?",
+                                        QMessageBox.Save | QMessageBox.Cancel) != QMessageBox.Save:
+            return
+        try:
+            backup = privileged.save_config(new, self.ctx.conf_path)
+        except (privileged.HelperError, OSError, ValueError) as e:
+            self.error.setText(f"Not saved: {e}")
+            return
+        QMessageBox.information(self, "Configuration saved",
+                                f"Saved {self.ctx.conf_path}." + (f"\nPrevious version: {backup}" if backup else "")
+                                + "\n\nThe next run uses the new settings.")
+        self._load()
+        self.next.setEnabled(True)
+
+    def _discard(self):
+        if QMessageBox.question(self, "Discard changes", "Reload the settings from the file?") == QMessageBox.Yes:
+            self._load()
+
+    def _browse(self, line):
+        if self.ous is None:
+            try:
+                self.ous = privileged.list_ous(self.ctx.conf_path)
+            except (privileged.HelperError, ValueError) as e:
+                self.error.setText(f"Cannot read the organizational units: {e}")
+                return
+        dialog = OuDialog(self.ous, [s for s in line.text().split("|") if s.strip()], self)
+        if dialog.exec() == QDialog.Accepted:
+            line.setText(dialog.value())

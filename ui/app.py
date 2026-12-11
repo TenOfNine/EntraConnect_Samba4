@@ -3,7 +3,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QMainWindow, QS
                                QWidget)
 
 from . import APP_NAME
-from .pages.base import PlaceholderPage
+from .pages.configuration import ConfigurationPage
 from .pages.history import HistoryPage
 from .pages.objects import ObjectsPage
 from .pages.overview import OverviewPage
@@ -44,7 +44,7 @@ class MainWindow(QMainWindow):
 
         self.pages = [
             ("Overview", OverviewPage(ctx)),
-            ("Configuration", PlaceholderPage(ctx, "Configuration", "Change the synchronization settings step by step.")),
+            ("Configuration", ConfigurationPage(ctx)),
             ("Run synchronization", RunPage(ctx)),
             ("History", HistoryPage(ctx)),
             ("Objects", ObjectsPage(ctx)),
