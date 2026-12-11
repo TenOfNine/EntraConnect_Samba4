@@ -135,6 +135,9 @@ def run_sync(force=False,from_db=False):
         if config.has_option('common', option):
             azure.retry[keyword] = config.getint('common', option)
 
+    if config.has_option('common', 'entra_certificate_days'):
+        azure.certificate_days = config.getint('common', 'entra_certificate_days')
+
     if config.has_option('common', 'tenant_id'):
         azure.tenant_id = config.get('common', 'tenant_id')
 

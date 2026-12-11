@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, 
 from ..core import runlog, systemd
 from .base import Page, styled_label
 from .common import STATUS_TEXT, local_time
-from .entra import describe_certificate, latest_certificate_entry
+from .entra import describe_certificate, latest_certificate_entry, warn_days
 
 FEATURES = [
     ("hash_synchronization", "Password hash synchronization", False),
@@ -111,7 +111,7 @@ class OverviewPage(Page):
         except Exception as e:  # missing, unreadable or not yet created
             synced, synced_cls = f"Cannot read {ctx.paths['dbpath']}: {e}", "error"
         _, cert = latest_certificate_entry(runs)
-        cert_rows = describe_certificate(cert) if cert else [("Certificate:", "not logged yet", "muted")]
+        cert_rows = describe_certificate(cert, warn_days(doc)) if cert else [("Certificate:", "not logged yet", "muted")]
         self._fill(self.tenant_form, [
             ("Tenant domain:", doc.get("azureadname") or "–", None),
             *[r for r in cert_rows if r[0] in ("Certificate:", "Certificate expires:", "Renewal:")],

@@ -47,3 +47,6 @@ warning_duplicate_mail_value=True
 ;token_retry_sleep_increment_by = 0
 ;token_retry_sleep_multiplier = 1
 
+; Validity in days of new Entra application certificates (7-365, default 90).
+; Runs renew the certificate when a third of this is left, at most 30 days before expiry.
+;entra_certificate_days = 90

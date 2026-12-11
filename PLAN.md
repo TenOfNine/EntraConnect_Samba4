@@ -131,7 +131,14 @@ Noch nicht auf einer echten VM getestet: Start über systemd, `pkexec` und polki
 - Übersicht warnt ab 14 Tagen Restlaufzeit des Zertifikats.
 - Assistent, Schritt „Connect to Samba“: „Test connection“ mit den noch nicht gespeicherten
   Werten (Verbindung, Anzahl Objekte, Lesbarkeit der Passwort-Hashes).
-- Abgelaufenes Zertifikat: keine getestete Wiederherstellung möglich, README beschreibt das.
+- Laufzeit des Zertifikats einstellbar (`entra_certificate_days`, 7–365, Standard 90). Erneuerung
+  ab einem Drittel der Laufzeit (höchstens 30 Tage vorher), Warnung ab der Hälfte davon (höchstens 14).
+  Umgesetzt, indem `libsync` den Aufruf von `ensure_identity` im Submodul mit diesen Werten umhüllt;
+  das Submodul selbst bleibt unverändert.
+- Abgelaufenes Zertifikat: Aufgabe „Recover expired certificate“ registriert nach Anmeldung als
+  Administrator ein neues Zertifikat an der bestehenden Anwendung (ersetzt die abgelaufenen).
+  Verweigert, solange das Zertifikat gültig ist oder die Anwendung ein anderes gültiges hat.
+  Mit nachgestellter Graph-Schnittstelle getestet, nicht gegen einen echten Tenant.
 - Nicht getestet: Anmeldung gegen einen echten Tenant, Samba-Test über LDAP gegen die Synology.
 
 ### 6. Installation und Umzug (erledigt, auf der VM noch zu testen)

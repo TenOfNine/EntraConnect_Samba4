@@ -63,3 +63,16 @@ class DefaultTest(unittest.TestCase):
         schema.apply(doc, schema.FIELDS["alternate_login_id_attr"], "userPrincipalName")
         schema.apply(doc, schema.FIELDS["token_retry_sleep"], "60")
         self.assertEqual(doc.text(), example().text())
+
+
+class CertificateDaysTest(unittest.TestCase):
+    def test_range(self):
+        f = schema.FIELDS["entra_certificate_days"]
+        self.assertEqual(schema.validate(f, "90"), "")
+        self.assertTrue(schema.validate(f, "6"))
+        self.assertTrue(schema.validate(f, "366"))
+
+    def test_warn_days(self):
+        from ui.pages.entra import warn_days
+        days = lambda v: warn_days(config.ConfigDocument(f"[common]\nentra_certificate_days = {v}\n"))
+        self.assertEqual([days(7), days(30), days(90), days(365)], [1, 5, 14, 14])

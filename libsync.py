@@ -46,6 +46,27 @@ def generate_password(length=127):
     random.shuffle(password)
     return ''.join(password)
 
+DEFAULT_CERTIFICATE_DAYS = 90
+
+def renewal_threshold(days):
+    """Days before expiry at which a run renews the certificate: a third of its validity,
+    at most 30 (the submodule's own default for 90 days)."""
+    return max(1, min(30, int(days) // 3))
+
+def configure_certificate_lifetime(days):
+    """Make the submodule create and renew certificates valid for `days` days.
+
+    AADInternals.__init__ calls ensure_identity() with its defaults (90 days, renewal 30
+    days before expiry); the submodule offers no setting, so its reference is wrapped.
+    """
+    import functools
+    from AADInternals_python import AADInternals as module
+    if not 7 <= int(days) <= 365:
+        raise ValueError('entra_certificate_days must be between 7 and 365, not %s' % days)
+    original = getattr(module, '_unwrapped_ensure_identity', module.ensure_identity)
+    module._unwrapped_ensure_identity = original
+    module.ensure_identity = functools.partial(original, days=int(days), threshold=renewal_threshold(days))
+
 def certificate_status(entra_aba_dir):
     """State of the Entra application identity in entra_aba_dir, without network access.
 
@@ -94,9 +115,12 @@ class AdConnect():
         # Optional retry policy for Entra permission propagation, see
         # acquire_application_token(). None waits forever.
         self.retry=None
+        # Validity of new Entra certificates in days (azure.conf: entra_certificate_days).
+        self.certificate_days=DEFAULT_CERTIFICATE_DAYS
 
     def connect(self):
         if not self.az:
+            configure_certificate_lifetime(self.certificate_days)
             self.az = AADInternals(proxies=self.proxiesconf,
                                    tenant_id=self.tenant_id,
                                    entra_aba_dir=self.entra_aba_dir,

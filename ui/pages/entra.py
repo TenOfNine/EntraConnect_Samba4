@@ -10,6 +10,16 @@ from .base import Page, styled_label
 from .common import local_time
 
 WARN_DAYS = 14
+
+
+def warn_days(doc):
+    """Warn when the automatic renewal (a third of the validity, at most 30 days before
+    expiry) is clearly overdue: at half of that, at most 14 days."""
+    try:
+        days = int(doc.get("entra_certificate_days") or 90)
+    except ValueError:
+        days = 90
+    return max(1, min(WARN_DAYS, max(1, min(30, days // 3)) // 2))
 URL_RE = re.compile(r"(https://\S*devicelogin\S*?)[.,]?(\s|$)")
 CODE_RE = re.compile(r"enter the code\s+([A-Z0-9-]{6,})")
 
@@ -27,6 +37,11 @@ ACTIONS = [
      "account first if needed. Do this every 30 days while seamless single sign-on is enabled. Asks you to "
      "sign in as Global Administrator.",
      "Set a new password for AZUREADSSOACC in Samba and Microsoft Entra?"),
+    ("recover-certificate", "Recover expired certificate",
+     "Only when the certificate has expired and runs fail: registers a new certificate on the existing "
+     "application, replacing the expired ones. Refused while the certificate is valid or while the "
+     "application has another valid certificate. Asks you to sign in as Global Administrator.",
+     "Register a new certificate on the application, replacing its expired certificates?"),
     ("setup", "Set up application identity",
      "Creates the application and certificate this synchronization signs in with. Needed once per tenant; "
      "not needed when you moved entra_aba_dir from another host. Asks you to sign in as Global Administrator.",
@@ -43,7 +58,7 @@ def latest_certificate_entry(runs):
     return None, None
 
 
-def describe_certificate(data):
+def describe_certificate(data, warn=WARN_DAYS):
     """[(label, value, class)] for a certificate status."""
     if data.get("error"):
         return [("Certificate:", "Cannot be read: " + data["error"], "error")]
@@ -52,12 +67,12 @@ def describe_certificate(data):
     rows = [("Application ID:", data.get("app_id") or "–", None), ("Setup status:", data.get("status") or "–", None)]
     if "days_remaining" in data:
         days = data["days_remaining"]
-        cls = "error" if days <= 0 else "warning" if days <= WARN_DAYS else None
+        cls = "error" if days <= 0 else "warning" if days <= warn else None
         text = (f"expired on {data['expires'][:10]}" if days <= 0
                 else f"{data['expires'][:10]} ({days:.0f} days left)")
         if cls:
             text += (" – renewal is overdue: use 'Renew certificate' on the Microsoft Entra page" if days > 0
-                     else " – see README, section 'Expired Entra certificate'")
+                     else " – use 'Recover expired certificate' on the Microsoft Entra page")
         rows.append(("Certificate expires:", text, cls))
     if data.get("pending_rotation"):
         rows.append(("Renewal:", "Started but not finished; the next run retries it", "warning"))
@@ -207,7 +222,8 @@ class EntraPage(Page):
         if data is None:
             self._show([], "No run has logged the certificate yet. Use 'Read current status'.")
         else:
-            self._show(describe_certificate(data), f"As logged by the run of {local_time(run.start)}.")
+            self._show(describe_certificate(data, warn_days(self.ctx.doc)),
+                       f"As logged by the run of {local_time(run.start)}.")
         try:
             sso = self.ctx.doc.getboolean("enable_single_sign_on", False)
         except ValueError:
@@ -221,7 +237,7 @@ class EntraPage(Page):
         except (privileged.HelperError, ValueError) as e:
             self._show([], f"Cannot read the status: {e}")
             return
-        self._show(describe_certificate(data), "Read just now.")
+        self._show(describe_certificate(data, warn_days(self.ctx.doc)), "Read just now.")
 
     def _run(self, action, title, confirm):
         if confirm and QMessageBox.question(self, title, confirm) != QMessageBox.Yes:

@@ -89,9 +89,17 @@ python3 -m ui.entra_actions verify /etc/azureconf/azure.conf
 
 In "Configuration", step "Connect to Samba", "Test connection" checks the connection with the entered values, counts the users, groups and computers the current filters find and checks that a password hash can be read (on a member server this needs the right to replicate directory changes).
 
-## Expired Entra certificate
+## Entra certificate: validity, renewal and recovery
 
-The certificate in `entra_aba_dir` is valid for 90 days. Each run renews it when fewer than 30 days are left; the overview warns from 14 days. Renewal proves possession of the current key, so an expired certificate cannot be renewed: runs then fail with "PFX certificate expired: administrator intervention is required". Neither this project nor its submodule offers a tested way to recover; keep the synchronization running and act on the warning. Do not delete `entra_aba_dir` or the application in Entra to start over without understanding the consequences for synchronized objects.
+The synchronization signs in to Microsoft Entra as the application "Samba4-Python-Entra-Sync" with a self-signed certificate kept in `entra_aba_dir`. New certificates are valid for `entra_certificate_days` days (7 to 365, default 90):
+
+```
+entra_certificate_days = 90
+```
+
+Each run renews the certificate when a third of that validity is left, at most 30 days before it expires; the interface warns at half of that, at most 14 days. A changed validity applies to the next certificate.
+
+Renewal proves possession of the current key, so an expired certificate cannot be renewed by a run. "Recover expired certificate" on the page "Microsoft Entra" (or `python3 -m ui.entra_actions recover-certificate /etc/azureconf/azure.conf`) then registers a new certificate on the existing application with an administrator's device-code sign-in. It replaces the application's certificates in Entra, so it refuses to run while another certificate of the application is still valid; the synchronized objects are not touched.
 
 ## Moving to a new host
 

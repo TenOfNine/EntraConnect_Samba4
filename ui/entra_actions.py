@@ -9,6 +9,9 @@ in a terminal or under the pseudo-terminal of ui/helper.py:
   enable-dirsync     turn on directory synchronization (and password hash sync if
                      configured) in the tenant (device-code sign-in)
   renew-sso          set a new password for AZUREADSSOACC (device-code sign-in)
+  recover-certificate
+                     replace an expired certificate: a new one is registered on the
+                     existing application by an administrator (device-code sign-in)
 """
 import fcntl
 import logging
@@ -22,7 +25,7 @@ sys.path.insert(0, PROJECT_DIR)
 
 from ui.core import config  # noqa: E402
 
-ACTIONS = ("setup", "verify", "renew-certificate", "enable-dirsync", "renew-sso")
+ACTIONS = ("setup", "verify", "renew-certificate", "enable-dirsync", "renew-sso", "recover-certificate")
 EXIT_LOCKED = 75
 
 
@@ -52,6 +55,11 @@ class Settings:
             if get(option):
                 self.retry[keyword] = int(get(option))
         self.tenant_id = get("tenant_id") or None
+        from libsync import DEFAULT_CERTIFICATE_DAYS, renewal_threshold
+        self.certificate_days = int(get("entra_certificate_days") or DEFAULT_CERTIFICATE_DAYS)
+        if not 7 <= self.certificate_days <= 365:
+            raise ValueError("entra_certificate_days must be between 7 and 365")
+        self.renewal_threshold = renewal_threshold(self.certificate_days)
         self.domain = get("azureadname") or None
         self.paths = config.paths_from_config(self.doc)
 
@@ -76,6 +84,7 @@ class Settings:
         azure.tenant_id = self.tenant_id
         azure.domain = self.domain
         azure.use_get_syncobjects = True
+        azure.certificate_days = self.certificate_days
         return azure
 
     def samba(self):
@@ -101,7 +110,8 @@ def setup(s):
     tenant = s.tenant()
     say(f"Setting up the application identity for tenant {tenant} in {base}.")
     say("Sign in with an account that may create applications and grant permissions (Global Administrator).")
-    acm.bootstrap(base, tenant, "Samba4-Python-Entra-Sync", acm.ADMIN_CLIENT_ID, 90,
+    say(f"The certificate will be valid for {s.certificate_days} days.")
+    acm.bootstrap(base, tenant, "Samba4-Python-Entra-Sync", acm.ADMIN_CLIENT_ID, s.certificate_days,
                   proxies=s.proxies, verify=s.verify)
 
 
@@ -128,7 +138,10 @@ def renew_certificate(s):
     require_identity(s)
     from pathlib import Path
     from AADInternals_python import _aad_certificate_manager as acm
-    acm.rotate(Path(s.entra_aba_dir).expanduser().resolve(), threshold=30, days=90, force=False,
+    say(f"Renewing if fewer than {s.renewal_threshold} days are left; "
+        f"a new certificate is valid for {s.certificate_days} days.")
+    acm.rotate(Path(s.entra_aba_dir).expanduser().resolve(), threshold=s.renewal_threshold,
+               days=s.certificate_days, force=False,
                proxies=s.proxies, verify=s.verify, retry=s.retry or None)
 
 
@@ -170,7 +183,87 @@ def renew_sso(s):
     say("Set the new password on AZUREADSSOACC.")
 
 
-HANDLERS = {"setup": setup, "verify": verify, "renew-certificate": renew_certificate,
+def recover_certificate(s):
+    """Register a new certificate on the existing application with an administrator's
+    rights, because an expired certificate can no longer prove possession for addKey."""
+    import base64
+    from pathlib import Path
+    from cryptography.hazmat.primitives import hashes
+    from AADInternals_python import _aad_certificate_manager as acm
+
+    base = Path(s.entra_aba_dir).expanduser().resolve()
+    with acm.lock(base):
+        state = acm.read_state(base)
+        if not state or state.get("status") != "ready":
+            raise RuntimeError("The application identity is not set up; use 'Set up' instead.")
+        pwd = acm.password(base)
+        _, active = acm.load_pfx(acm.active_pfx(base), pwd)
+        if active.not_valid_after_utc > acm.now():
+            raise RuntimeError(f"The certificate is still valid until {acm.iso(active.not_valid_after_utc)}. "
+                               "Use 'Renew certificate'; recovery is only for an expired certificate.")
+        say(f"The certificate expired on {acm.iso(active.not_valid_after_utc)}.")
+
+        pending = state.get("pending_cert")
+        if pending:
+            _, new_cert = acm.load_pfx(base / pending, pwd)
+            if new_cert.not_valid_after_utc <= acm.now():
+                pending = None
+        if not pending:
+            pending, new_cert = acm.new_pfx_file(base, pwd, s.certificate_days)
+            state["pending_cert"] = pending
+            state.pop("pending_key_id", None)
+            acm.save_state(base, state)
+        thumb = base64.b64encode(new_cert.fingerprint(hashes.SHA1())).decode()
+        say(f"New certificate: {pending}, valid until {acm.iso(new_cert.not_valid_after_utc)}.")
+
+        say("Sign in as Global Administrator (or Application Administrator) when asked.")
+        graph = acm.Graph(acm.auth_admin(state["tenant_id"], acm.ADMIN_CLIENT_ID, proxies=s.proxies, verify=s.verify),
+                          proxies=s.proxies, verify=s.verify)
+        app = graph.call("GET", f"/applications/{state['app_object_id']}", params={"$select": "keyCredentials"})
+        keys = app.get("keyCredentials", [])
+        mine = [k for k in keys if k.get("customKeyIdentifier") == thumb]
+        if not mine:
+            # PATCH replaces all keys, and Graph does not return existing public keys to send
+            # back. Only proceed if every other key has expired, so nothing usable is lost.
+            valid = [k for k in keys if k.get("endDateTime") and
+                     acm.datetime.fromisoformat(k["endDateTime"].replace("Z", "+00:00")) > acm.now()]
+            if valid:
+                raise RuntimeError(f"The application has {len(valid)} other certificate(s) that have not expired. "
+                                   "Replacing its keys would remove them; resolve this in the Entra admin center.")
+            say("Registering the new certificate on the application (replaces the expired ones) ...")
+            graph.call("PATCH", f"/applications/{state['app_object_id']}",
+                       body={"keyCredentials": [acm.cred(new_cert)]})
+            app = graph.call("GET", f"/applications/{state['app_object_id']}", params={"$select": "keyCredentials"})
+            mine = [k for k in app.get("keyCredentials", []) if k.get("customKeyIdentifier") == thumb]
+        else:
+            say("The new certificate is already registered on the application.")
+
+        say("Waiting until Microsoft accepts the new certificate ...")
+        last_error = None
+        for attempt in range(12):
+            try:
+                acm.app_token(state["tenant_id"], state["app_id"], base / pending, pwd, acm.SYNC_SCOPE,
+                              proxies=s.proxies, verify=s.verify, retry=s.retry or None)
+                last_error = None
+                break
+            except RuntimeError as exc:
+                last_error = exc
+                time.sleep(10)
+        if last_error is not None:
+            raise RuntimeError("The new certificate is registered but not accepted yet. Run the recovery again "
+                               "later; it reuses the same certificate. " + str(last_error))
+
+        acm.switch_current(base, pending)
+        state.update({"active_cert": pending, "active_key_id": mine[0].get("keyId") if mine else None,
+                      "recovered_at": acm.iso(acm.now())})
+        state["retired"] = []     # their keys were replaced in Entra; nothing left to remove
+        state.pop("pending_cert", None)
+        state.pop("pending_key_id", None)
+        acm.save_state(base, state)
+        say("Recovered: the synchronization signs in with the new certificate.")
+
+
+HANDLERS = {"recover-certificate": recover_certificate,"setup": setup, "verify": verify, "renew-certificate": renew_certificate,
             "enable-dirsync": enable_dirsync, "renew-sso": renew_sso}
 
 

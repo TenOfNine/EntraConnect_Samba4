@@ -14,6 +14,7 @@ class Field:
     keep_empty: bool = False    # written even when empty (run_sync.py reads it unconditionally)
     choices: tuple = ()
     minimum: int = 0
+    maximum: int = None
 
 
 @dataclass
@@ -34,6 +35,9 @@ STEPS = [
              Field("proxy", "Proxy", keep_empty=True, help="For example http://proxy:3128. Empty: no proxy."),
              Field("verify", "TLS verification", default="True",
                    help="True, False, or the path of a CA certificate (for firewalls with TLS inspection)."),
+             Field("entra_certificate_days", "Certificate validity (days)", kind="int", default=90, minimum=7,
+                   maximum=365, help="For new certificates (setup, renewal, recovery). Each run renews the "
+                   "certificate when a third of this is left, at most 30 days before it expires."),
              Field("token_retry_max", "Token retries", kind="int",
                    help="How often to ask for an access token while permissions propagate. Empty: forever."),
              Field("token_retry_sleep", "Seconds between retries", kind="int", default=60),
@@ -125,6 +129,8 @@ def validate(f, value):
             return f"{f.label} must be a whole number."
         if number < f.minimum:
             return f"{f.label} must be at least {f.minimum}."
+        if f.maximum is not None and number > f.maximum:
+            return f"{f.label} must be at most {f.maximum}."
     return ""
 
 
