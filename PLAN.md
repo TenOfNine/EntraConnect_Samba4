@@ -26,6 +26,9 @@ Original (tranquilit/AzureADConnect_Samba4) weiter übernommen werden können.
 | Oberfläche | Python mit Qt (PySide6, LGPL), angelehnt an das Aussehen von Entra Connect. Keine Microsoft-Namen oder -Logos. |
 | Fehlerbehebungen | Beide gefundenen Fehler, nur im Fork |
 | Git | Arbeit in einem eigenen Branch, nicht direkt in `main` |
+| Sprache der Oberfläche | Englisch |
+| Rechte | Vorschlag im Abschnitt „Rechte“ bestätigt |
+| Umzug | Wie in Schritt 6 beschrieben, bestätigt |
 
 ### Start des Syncs: systemd-Timer
 
@@ -152,7 +155,5 @@ per Knopfdruck anbieten.
 
 ## Offene Punkte
 
-- Sprache der Oberfläche: Deutsch, Englisch oder beides?
-- Vorschlag zu den Rechten (Abschnitt „Rechte“) bestätigen
 - Prüfen, ob PySide6 in Debian 13 als Paket vorliegt. Sonst Installation per `pip` in
   der vorhandenen virtuellen Umgebung.
