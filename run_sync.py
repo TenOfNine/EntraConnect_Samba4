@@ -526,6 +526,12 @@ def run_once():
 
         write_log_json_data('run_start', info)
         start = time.monotonic()
+        # Lets the interface show when the Entra certificate expires without root access.
+        try:
+            write_log_json_data('entra_certificate', libsync.certificate_status(
+                config.get("common", "entra_aba_dir", fallback="/root/entra_aba")))
+        except Exception as e:
+            write_log_json_data('entra_certificate', {'error': '%s: %s' % (type(e).__name__, e)})
         status = 'success'
         try:
             run_sync(force=args.force,from_db=calculate_deletions_based_on_last_sync)

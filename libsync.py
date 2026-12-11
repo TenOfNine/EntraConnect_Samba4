@@ -46,6 +46,31 @@ def generate_password(length=127):
     random.shuffle(password)
     return ''.join(password)
 
+def certificate_status(entra_aba_dir):
+    """State of the Entra application identity in entra_aba_dir, without network access.
+
+    {'configured': False} before the first setup; otherwise tenant_id, app_id, status,
+    pending_rotation, retired_keys and, when ready, expires and days_remaining.
+    """
+    from pathlib import Path
+    from AADInternals_python import _aad_certificate_manager as acm
+
+    base = Path(entra_aba_dir).expanduser().resolve()
+    state = acm.read_state(base)
+    if not state:
+        return {'configured': False}
+    result = {'configured': True,
+              'tenant_id': state.get('tenant_id'),
+              'app_id': state.get('app_id'),
+              'status': state.get('status'),
+              'pending_rotation': bool(state.get('pending_cert')),
+              'retired_keys': len(state.get('retired', []))}
+    if state.get('status') == 'ready':
+        _, certificate = acm.load_pfx(acm.active_pfx(base), acm.password(base))
+        result['expires'] = acm.iso(certificate.not_valid_after_utc)
+        result['days_remaining'] = round((certificate.not_valid_after_utc - acm.now()).total_seconds() / 86400, 1)
+    return result
+
 class AdConnect():
 
     def __init__(self, entra_aba_dir="/root/entra_aba"):
