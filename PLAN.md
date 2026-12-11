@@ -99,12 +99,14 @@ einstellen.
 - Parameter `--trigger`.
 - Noch offen: Grenze für Löschungen (siehe oben).
 
-### 3. Grundgerüst des Programms
+### 3. Grundgerüst des Programms (erledigt)
 
-- Ordner `ui/` im Repository
-- Hauptfenster mit Navigationsleiste links
-- Funktionen zum Lesen von Konfiguration, Protokoll und SQLite-Datei sowie zur Abfrage
-  von systemd
+- `ui/core/`: Konfiguration (Kommentare bleiben erhalten, Sicherungskopie, atomares
+  Speichern), Protokoll in Läufe aufteilen, SQLite lesen, systemd und Sperrdatei abfragen.
+  Ohne Qt, mit Tests in `tests/test_ui_core.py`.
+- `ui/app.py`: Hauptfenster mit Navigation; Seite „Overview“ zeigt echte Daten, die
+  übrigen Seiten sind Platzhalter.
+- Start: `./run_ui.sh [--conf PFAD]`. Programmname vorläufig „Samba Sync Manager“.
 
 ### 4. Bereiche des Programms
 
