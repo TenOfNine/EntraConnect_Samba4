@@ -257,6 +257,22 @@ cat /var/log/azure_ad_sync | jq 'select(.data.onPremisesSamAccountName == "luke.
 ```
 
 
+## Runs in the log and overlapping runs
+
+Each run writes a `run_start` and a `run_end` entry. All entries of one run carry the same `run_id` and a `dry_run` flag, so dry runs (which now also go to the log file) can be told apart from real ones. `run_end` holds the status, the duration and the number of entries per type.
+
+```
+cat /var/log/azure_ad_sync | jq 'select(.type == "run_end") | .timestamp, .data.mode, .data.status, .data.counts'
+```
+
+Use `--trigger` to record what started a run (for example `timer`). Default: `service` in service mode, otherwise `cli`.
+
+Only one run can be active at a time. A second run logs `run_skipped` and exits with code 75. The lock file defaults to the db path with `.lock` appended:
+
+```
+lockfile = /root/last_send_azuread.db.lock
+```
+
 ## SSLError (SSLCertVerificationError)
 
 If the script crashes with this message:

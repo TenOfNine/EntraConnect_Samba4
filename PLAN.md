@@ -87,18 +87,17 @@ löschen würde (Standard 500, „prevent accidental deletes“). Dieses Projekt
 solche Grenze. Sie ließe sich für alle Objekttypen einbauen und in der Oberfläche
 einstellen.
 
-### 2. Kleine Erweiterungen in `run_sync.py`
+### 2. Erweiterungen in `run_sync.py` (erledigt)
 
-- Einträge `run_start` und `run_end` im JSON-Protokoll, mit Lauf-ID, Auslöser
-  (Timer, UI, Kommandozeile), Modus (Delta, Full, Vorschau), Dauer und Zählern
-  (hinzugefügt/aktualisiert, gelöscht, Hash-Übertragungen, Fehler).
-- **Vorschau-Läufe ebenfalls ins Protokoll schreiben:** Bisher gehen die Ausgaben bei
-  `dry_run` nur auf die Konsole (stdout), nicht in die Protokolldatei. Sie würden in der
-  Historie fehlen. Künftig gehen sie zusätzlich in die Datei und sind über den Modus als
-  Vorschau erkennbar.
-- Sperrdatei (`flock`): Läuft bereits ein Sync, bricht ein zweiter mit einem
-  Protokolleintrag ab.
-- Neuer Parameter `--trigger` für den Auslöser.
+- Einträge `run_start` und `run_end` im JSON-Protokoll (Auslöser, Modus delta/full/preview,
+  Status, Dauer, Anzahl Einträge je Typ). Alle Einträge eines Laufs tragen `run_id` und
+  `dry_run`.
+- Vorschau-Läufe schreiben zusätzlich in die Protokolldatei.
+- Sperrdatei (`lockfile`, Standard: `dbpath` + `.lock`): Ein zweiter Lauf schreibt
+  `run_skipped` und endet mit Exit-Code 75 (in der systemd-Unit später
+  `SuccessExitStatus=75`).
+- Parameter `--trigger`.
+- Noch offen: Grenze für Löschungen (siehe oben).
 
 ### 3. Grundgerüst des Programms
 
