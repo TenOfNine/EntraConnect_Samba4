@@ -9,11 +9,14 @@ import time
 import configparser
 import traceback
 import argparse
+import fcntl
+import uuid
 from peewee import SqliteDatabase,CharField,Model,TextField,DateTimeField
 
 if "__file__" in locals():
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
+import libsync
 from libsync import AdConnect,SambaInfo,write_log_json_data,logger,logging,generate_password
 
 parser = argparse.ArgumentParser(description='Azure ad sync')
@@ -21,6 +24,7 @@ parser.add_argument('--conf', dest='azureconf', default='/etc/azureconf/azure.co
 parser.add_argument('--service-mode', action=argparse.BooleanOptionalAction,dest='servicemode',help='Run the script in service mode',default=False)
 parser.add_argument('--force', action=argparse.BooleanOptionalAction,dest='force',help='Force synchronization of all objects',default=False)
 parser.add_argument('--dryrun', action=argparse.BooleanOptionalAction,dest='dryrun',help='simulate a send but does not actually perform the actions',default=None)
+parser.add_argument('--trigger', dest='trigger', default=None,help='what started this run, written to the log (for example timer, ui, cli). Default: service in service mode, otherwise cli')
 
 args = parser.parse_args()
 
@@ -57,13 +61,19 @@ calculate_deletions_based_on_last_sync = False
 if config.has_option('common', 'calculate_deletions_based_on_last_sync'):
     calculate_deletions_based_on_last_sync = config.getboolean('common', 'calculate_deletions_based_on_last_sync')
 
+# Dry runs also go to the log file, so they appear in the run history. Every
+# entry carries run_id and dry_run (see libsync.log_context) to tell them apart.
+handlers = []
+if logfile:
+    try:
+        handlers.append(logging.FileHandler(logfile))
+    except PermissionError:
+        # A dry run started without write access to the log still works, as before.
+        if not dry_run:
+            raise
 if dry_run:
-    handlers = [logging.StreamHandler(sys.stdout)]
-elif logfile:
-    handlers = [logging.FileHandler(logfile)]
-    #if args.servicemode:
-    #    handlers.append(logging.StreamHandler(sys.stderr))
-else:
+    handlers.append(logging.StreamHandler(sys.stdout))
+if not handlers:
     handlers = [logging.StreamHandler(sys.stderr)]
 logging.basicConfig(level=logging.WARNING, format='%(message)s', handlers=handlers, force=True)
 
@@ -480,15 +490,70 @@ def run_sync(force=False,from_db=False):
     if callback_end_synchro != None:
         callback_end_synchro(sambaobj=smb.samdb_loc,az=azure.az,dry_run=dry_run)
 
-if __name__ == '__main__':
-    while True:
+# Only one run at a time: a second run started while one is in progress (for
+# example a manual run during a timer run) is skipped and exits with EXIT_LOCKED.
+lockfile = config.get('common', 'lockfile', fallback=config.get('common', 'dbpath') + '.lock')
+EXIT_LOCKED = 75
+
+trigger = args.trigger or ('service' if args.servicemode else 'cli')
+
+def run_mode():
+    if dry_run:
+        return 'preview'
+    if args.force:
+        return 'full'
+    return 'delta'
+
+def run_once():
+    """Run one synchronization under the lock, framed by run_start and run_end log entries.
+
+    Returns False if another run holds the lock, True otherwise. Re-raises errors
+    of the synchronization itself, after logging them and run_end.
+    """
+    libsync.log_context.clear()
+    libsync.log_context.update({'run_id': str(uuid.uuid4()), 'dry_run': dry_run})
+    libsync.log_counters.clear()
+    info = {'trigger': trigger, 'mode': run_mode(), 'force': bool(args.force), 'dry_run': dry_run,
+            'deletions_from_last_sync': calculate_deletions_based_on_last_sync, 'pid': os.getpid()}
+
+    lock = open(lockfile, 'a')
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            write_log_json_data('run_skipped', dict(info, reason='another run is in progress', lockfile=lockfile))
+            return False
+
+        write_log_json_data('run_start', info)
+        start = time.monotonic()
+        status = 'success'
         try:
             run_sync(force=args.force,from_db=calculate_deletions_based_on_last_sync)
         except:
+            status = 'failed'
             write_log_json_data("error",traceback.format_exc())
+            raise
+        finally:
+            counts = dict(libsync.log_counters)
+            counts.pop('run_start', None)
+            write_log_json_data('run_end', dict(info, status=status, duration_seconds=round(time.monotonic() - start, 1), counts=counts))
+        return True
+    finally:
+        lock.close()
+
+if __name__ == '__main__':
+    while True:
+        try:
+            ran = run_once()
+        except:
             if not args.servicemode :
                 raise
+            ran = True
         if not args.servicemode :
+            if not ran:
+                print('Another synchronization is in progress (lock %s), skipped.' % lockfile, file=sys.stderr)
+                db.close()
+                sys.exit(EXIT_LOCKED)
             break
         calculate_deletions_based_on_last_sync = True
         time.sleep(synchronization_interval_service)
