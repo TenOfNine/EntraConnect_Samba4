@@ -149,6 +149,8 @@ elif [ "$ENABLE_TIMER" -eq 1 ]; then
     say "Enabling scheduled runs"
     systemctl enable --now entra-sync.timer
     systemctl list-timers entra-sync.timer --no-pager
+elif systemctl is-enabled --quiet entra-sync.timer 2>/dev/null; then
+    say "Scheduled runs stay enabled (entra-sync.timer)."
 else
     say "Scheduled runs are not enabled yet. When the old host no longer synchronizes:"
     echo "  systemctl enable --now entra-sync.timer"
