@@ -101,6 +101,33 @@ Each run renews the certificate when a third of that validity is left, at most 3
 
 Renewal proves possession of the current key, so an expired certificate cannot be renewed by a run. "Recover expired certificate" on the page "Microsoft Entra" (or `python3 -m ui.entra_actions recover-certificate /etc/azureconf/azure.conf`) then registers a new certificate on the existing application with an administrator's device-code sign-in. It replaces the application's certificates in Entra, so it refuses to run while another certificate of the application is still valid; the synchronized objects are not touched.
 
+## Offline installation (Debian 13)
+
+For a host without internet access, build an installation bundle on any
+Debian 13 (amd64) machine that has internet access, as root:
+
+```
+apt install mmdebstrap dpkg-dev git
+git clone --recurse-submodules -b claude/entra-connect-ui https://github.com/TenOfNine/EntraConnect_Samba4.git /root/ssm-src
+/root/ssm-src/deploy/offline/build-bundle.sh /root/ssm-out
+```
+
+The archive in `/root/ssm-out` (about 130 MB) contains the program files with
+submodules, all Debian packages needed including their dependencies, and
+`install-offline.sh`. Copy it to the target host together with the `.sha256`
+file, then as root:
+
+```
+sha256sum -c samba-sync-manager-offline-*.tar.gz.sha256
+tar -xzf samba-sync-manager-offline-*.tar.gz
+cd samba-sync-manager-offline-*/
+./install-offline.sh --user ADMIN --move-state
+```
+
+`install-offline.sh` uses the bundle as its only package source, copies the
+program to `/opt/sync-azure` (an existing directory is moved aside) and runs
+`deploy/install.sh`. `/etc/azureconf/azure.conf` must exist before.
+
 ## Moving to a new host
 
 1. Stop synchronization on the old host (cron job, service or timer). Two hosts must never synchronize the same tenant at the same time.

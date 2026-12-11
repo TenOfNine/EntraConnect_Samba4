@@ -10,7 +10,12 @@
 set -euo pipefail
 
 OUT="${1:?usage: build-bundle.sh OUTPUT_DIR [KEYRING]}"
+[ "$(id -u)" -eq 0 ] || { echo "Run as root." >&2; exit 1; }
+for tool in mmdebstrap dpkg-scanpackages git; do
+    command -v "$tool" >/dev/null || { echo "$tool is missing: apt install mmdebstrap dpkg-dev git" >&2; exit 1; }
+done
 KEYRING="${2:-/usr/share/keyrings/debian-archive-keyring.gpg}"
+[ -r "$KEYRING" ] || { echo "Keyring $KEYRING not found: apt install debian-archive-keyring" >&2; exit 1; }
 PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 REQUIRED="python3-samba python3-ldb python3-peewee python3-passlib python3-xmltodict
 python3-requests python3-msal python3-cryptography python3-jwt pkexec logrotate
