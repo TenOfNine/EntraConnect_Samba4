@@ -15,6 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ui.core import config  # noqa: E402
 
 MAX_CONFIG_BYTES = 1024 * 1024
+# Containers below the domain that hold no users, groups or computers to synchronize.
+SYSTEM_CONTAINERS = {"cn=system", "cn=program data", "cn=foreignsecurityprincipals", "cn=managed service accounts",
+                     "cn=lostandfound", "cn=infrastructure", "cn=ntds quotas", "cn=keys", "cn=tpm devices"}
 
 
 def save_config(conf):
@@ -51,7 +54,8 @@ def list_ous(conf):
                             attrs=["dn"]):
         dns.add(str(msg.dn))
     for msg in samdb.search(base=base, scope=ldb.SCOPE_ONELEVEL, expression="(objectClass=container)", attrs=["dn"]):
-        dns.add(str(msg.dn))
+        if str(msg.dn).split(",")[0].lower() not in SYSTEM_CONTAINERS:
+            dns.add(str(msg.dn))
     print(json.dumps(sorted(dns, key=lambda dn: list(reversed(dn.lower().split(","))))))
 
 

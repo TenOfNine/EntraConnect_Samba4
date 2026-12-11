@@ -108,36 +108,18 @@ einstellen.
   übrigen Seiten sind Platzhalter.
 - Start: `./run_ui.sh [--conf PFAD]`. Programmname vorläufig „Samba Sync Manager“.
 
-### 4. Bereiche des Programms
+### 4. Bereiche des Programms (erledigt, auf der VM noch zu testen)
 
-| Bereich | Inhalt |
+| Bereich | Stand |
 |---|---|
-| Übersicht | Tenant, Domäne, aktive Funktionen, Staging-Modus (`dry_run`) an/aus, letzter Lauf mit Ergebnis, nächster geplanter Lauf |
-| Konfiguration | Assistent, siehe unten |
-| Läufe | Delta, Full oder Vorschau starten, mit Live-Protokoll |
-| Historie | Läufe mit Zählern; per Klick Details und Fehler eines Laufs |
-| Objekte | Suche in der SQLite-Datei: Benutzer, Gruppen, Geräte mit den zuletzt gesendeten Attributen und Zeitpunkten |
+| Overview | fertig |
+| Configuration | Assistent mit sechs Schritten (`ui/core/schema.py`) und Zusammenfassung mit Warnungen. Speichern und OU-Baum über `ui/helper.py` mit `pkexec`. OU-Baum gegen eine Samba-Test-Domäne geprüft. |
+| Run synchronization | Delta/Full/Preview über `systemctl start`, Live-Protokoll |
+| History | Läufe mit Filtern, Einträge je Lauf, Details je Eintrag |
+| Objects | Suche in der SQLite-Datei |
 
-**Seiten des Assistenten:**
-
-1. Verbindung zu Entra: `azureadname`, `tenant_id`, `entra_aba_dir`, `proxy`, `verify`,
-   `token_retry_*`
-2. Verbindung zu Samba: `url`, `pathsmbconf`, optional `user_ad`/`password_ad`
-3. Filter nach OU: OU-Baum mit Häkchen, getrennt für Benutzer, Gruppen und Computer
-   (`basedn_*`), dazu optional `custom_filter_*`
-4. Eindeutige Identifizierung: `SourceAnchorAttr`, `write_msDSConsistencyGuid_if_empty`,
-   `use_msDSConsistencyGuid_if_exist`, `alternate_login_id_attr`. Mit deutlicher
-   Warnung, weil eine Änderung am Source Anchor zu Löschungen und Neuanlagen in Entra führt.
-5. Optionale Funktionen: Password-Hash-Sync, Geräte/Hybrid Join (`sync_device`,
-   `create_service_connection_point`), Seamless SSO, `do_delete`,
-   `calculate_deletions_based_on_last_sync`, `warning_duplicate_mail_value`
-6. Erweitert: `dbpath`, `logfile`, `folder_callback_python`
-7. Zusammenfassung: Vergleich alt/neu, Sicherungskopie, speichern. Kommentare in der
-   Datei bleiben erhalten (das Python-Modul `configparser` würde sie löschen).
-
-**Historie aus der Zeit vor Schritt 2:** Alte Protokolleinträge haben keine Start- und
-Ende-Markierung. Sie werden anhand der Zeitlücken in Läufe aufgeteilt. Bei 30 Minuten
-Abstand zwischen den Läufen ist das zuverlässig.
+Noch nicht auf einer echten VM getestet: Start über systemd, `pkexec` und polkit
+(kommen mit Schritt 6), Darstellung mit echtem Desktop.
 
 ### 5. Seamless SSO (optional)
 
