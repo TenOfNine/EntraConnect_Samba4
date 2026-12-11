@@ -2,14 +2,7 @@ from PySide6.QtWidgets import QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, 
 
 from ..core import runlog, systemd
 from .base import Page, styled_label
-
-STATUS_TEXT = {
-    runlog.SUCCESS: ("Success", "ok"),
-    runlog.COMPLETED_WITH_ERRORS: ("Completed with errors", "warning"),
-    runlog.FAILED: ("Failed", "error"),
-    runlog.SKIPPED: ("Skipped, another run was active", "muted"),
-    runlog.INCOMPLETE: ("Running or interrupted", "warning"),
-}
+from .common import STATUS_TEXT, local_time
 
 FEATURES = [
     ("hash_synchronization", "Password hash synchronization", False),
@@ -19,10 +12,6 @@ FEATURES = [
     ("do_delete", "Delete objects removed on-premises", False),
     ("calculate_deletions_based_on_last_sync", "Calculate deletions from last sync", False),
 ]
-
-
-def local_time(dt):
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def describe_counts(counts):

@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QMainWindow, QS
 
 from . import APP_NAME
 from .pages.base import PlaceholderPage
+from .pages.history import HistoryPage
 from .pages.overview import OverviewPage
 
 
@@ -43,7 +44,7 @@ class MainWindow(QMainWindow):
             ("Overview", OverviewPage(ctx)),
             ("Configuration", PlaceholderPage(ctx, "Configuration", "Change the synchronization settings step by step.")),
             ("Run synchronization", PlaceholderPage(ctx, "Run synchronization", "Start a delta, full or preview run.")),
-            ("History", PlaceholderPage(ctx, "History", "Past runs with their changes and errors.")),
+            ("History", HistoryPage(ctx)),
             ("Objects", PlaceholderPage(ctx, "Objects", "Search the objects sent to Microsoft Entra.")),
         ]
         for name, page in self.pages:
