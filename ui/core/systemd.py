@@ -1,6 +1,7 @@
 """Start runs and read the schedule through systemd, and see whether a run is active.
 
-Units (installed in step 6): entra-sync@delta|full|preview.service and entra-sync.timer.
+Units (deploy/install.sh): entra-sync@delta|full|preview.service started from here, and
+entra-sync.timer, which starts entra-sync@timer.service.
 """
 import fcntl
 import shutil

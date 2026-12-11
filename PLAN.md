@@ -127,19 +127,20 @@ Das Passwort des Kontos `AZUREADSSOACC` lässt sich heute nur erneuern, wenn das
 von Hand im Terminal läuft (Anmeldung per Gerätecode). Das Programm könnte diesen Schritt
 per Knopfdruck anbieten.
 
-### 6. Installation und Umzug auf die neue VM
+### 6. Installation und Umzug (erledigt, auf der VM noch zu testen)
 
-- Debian-Pakete, Unit-Dateien, Timer, polkit-Regel, Gruppe, Starter im Anwendungsmenü
-- Umzug von der alten VM. Folgendes muss mitkommen, sonst schickt der erste Lauf alles
-  neu oder rechnet Löschungen falsch:
-  - `/etc/azureconf/azure.conf`
-  - Zertifikatsordner (`entra_aba_dir`, Standard `/root/entra_aba`)
-  - SQLite-Datei (`dbpath`, Standard `/root/last_send_azuread.db`)
-  - optional das bisherige Protokoll (`/var/log/azure_ad_sync`) für die Historie
-  - der Callback-Ordner, falls verwendet
-- Den Sync auf der alten VM vorher abschalten, damit nie zwei Systeme gleichzeitig
-  synchronisieren.
-- README-Abschnitt
+- `deploy/install.sh --user ADMIN [--move-state] [--enable-timer] [--skip-packages]`
+- systemd: `entra-sync@.service` mit den Instanzen `timer` (Auslöser `timer`), `delta`,
+  `full`, `preview` (Auslöser `manual`) und `entra-sync.timer` alle 30 Minuten.
+- polkit-Regel: Gruppe `entrasync` darf nur `entra-sync@delta|full|preview.service` starten.
+- Rechte: Konfiguration, Protokoll und SQLite-Datei für die Gruppe lesbar; `--move-state`
+  verlegt die SQLite-Datei nach `/var/lib/entra-sync` (setgid-Verzeichnis).
+- logrotate für das Protokoll (wöchentlich, 8 Generationen), Menüeintrag.
+- Der Timer wird nur mit `--enable-timer` eingeschaltet, und auch dann nicht, solange ein
+  Cron-Job oder ein anderer Dienst `run_sync` startet.
+- Umzugsanleitung im README („Moving to a new host“).
+- Im Container mit nachgebautem `systemctl` getestet, nicht auf einem echten Debian 13.
+  Offen: ob PySide6 dort als Paket vorliegt (sonst gibt das Skript die pip-Befehle aus).
 
 ### 7. Tests
 

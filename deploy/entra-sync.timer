@@ -1,0 +1,11 @@
+# Installed by deploy/install.sh. Starts a delta run every 30 minutes.
+[Unit]
+Description=Scheduled Samba to Microsoft Entra synchronization
+
+[Timer]
+OnCalendar=*:0/30
+Persistent=true
+Unit=entra-sync@timer.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,16 @@
+# Installed by deploy/install.sh. Instances:
+#   timer    - delta run started by entra-sync.timer
+#   delta    - delta run started by hand or from the interface
+#   full     - full run (--force)
+#   preview  - delta run that changes nothing (--dryrun)
+[Unit]
+Description=Samba to Microsoft Entra synchronization (%i)
+After=network-online.target samba-ad-dc.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@PROJECT_DIR@/deploy/run_unit.sh %i
+# 75: another run was in progress, this one was skipped (see run_sync.py).
+SuccessExitStatus=75
+UMask=0027

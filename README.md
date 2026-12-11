@@ -53,6 +53,39 @@ This makes it possible to calculate deletions based on the last send and therefo
 calculate_deletions_based_on_last_sync=True
 ```
 
+# Desktop interface and scheduled runs (Debian 13)
+
+`run_ui.sh` starts a desktop program to change the configuration step by step, start runs and look at past runs and synchronized objects. Runs are scheduled by a systemd timer instead of cron or `--service-mode`.
+
+Install, as root, after the installation steps above and with your `azure.conf` in place:
+
+```
+/opt/sync-azure/deploy/install.sh --user ADMIN --move-state
+```
+
+This installs the Debian packages (PySide6 included), creates the group `entrasync` and adds `ADMIN` to it, makes the configuration, the log and the state database readable for that group (`--move-state` moves the database from `/root` to `/var/lib/entra-sync` and updates `dbpath`), and installs:
+
+* `entra-sync@.service` with the instances `timer`, `delta`, `full` (`--force`) and `preview` (`--dryrun`), and `entra-sync.timer`, which starts a delta run every 30 minutes
+* a polkit rule that lets members of `entrasync` start `entra-sync@delta|full|preview.service` without a password
+* a logrotate rule for the log, and a menu entry "Samba Sync Manager"
+
+Saving the configuration and listing OUs in the interface need root: they run `ui/helper.py` through `pkexec`, which asks for your password.
+
+The timer is not enabled by the installation. Enable it once no other host or cron job synchronizes the tenant:
+
+```
+systemctl enable --now entra-sync.timer
+```
+
+`install.sh --enable-timer` does the same, unless it finds a cron job or another service that still starts `run_sync`.
+
+## Moving to a new host
+
+1. Stop synchronization on the old host (cron job, service or timer). Two hosts must never synchronize the same tenant at the same time.
+2. Copy from the old host: `/etc/azureconf/azure.conf`, the certificate directory (`entra_aba_dir`, default `/root/entra_aba`), the state database (`dbpath`, default `/root/last_send_azuread.db`), the callback directory if you use one, and optionally the log (`/var/log/azure_ad_sync`) to keep the run history. Without the state database the first run sends everything again; with `calculate_deletions_based_on_last_sync=True` it also cannot calculate deletions.
+3. Install as described above, then start a preview run from the interface (or `systemctl start entra-sync@preview.service`) and check its entries in History.
+4. Enable the timer.
+
 # Warning
 
 * Please note that this project uses Microsoft APIs not officially documented. Microsoft may break compatibility at any time

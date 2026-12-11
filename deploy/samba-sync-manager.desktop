@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Samba Sync Manager
+Comment=Configure and run the Samba to Microsoft Entra synchronization
+Exec=@PROJECT_DIR@/run_ui.sh
+Icon=preferences-system-network
+Terminal=false
+Categories=System;Settings;
