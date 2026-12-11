@@ -37,5 +37,21 @@ def save_config(doc, conf):
     return _run("save-config", conf, doc.text())["backup"]
 
 
-def list_ous(conf):
-    return _run("list-ous", conf)
+def list_ous(doc, conf):
+    """OUs of the domain, connecting with the (possibly unsaved) settings in doc."""
+    return _run("list-ous", conf, doc.text())
+
+
+def samba_test(doc, conf):
+    """Connection report for the (possibly unsaved) settings in doc."""
+    return _run("samba-test", conf, doc.text())
+
+
+def entra_status(conf):
+    return _run("entra-status", conf)
+
+
+def entra_action_command(action, conf):
+    """Command line that runs an Entra action and streams its output (for QProcess)."""
+    cmd = [sys.executable, HELPER, "entra-action", action, os.path.abspath(conf)]
+    return cmd if os.geteuid() == 0 else ["pkexec", *cmd]

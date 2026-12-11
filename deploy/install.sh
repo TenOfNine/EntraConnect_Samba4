@@ -64,8 +64,10 @@ if [ "$PACKAGES" -eq 1 ]; then
     fi
 fi
 
-[ -f "$PROJECT_DIR/AADInternals_python/AADInternals.py" ] || \
-    warn "The submodule AADInternals_python is missing. Run: git -C $PROJECT_DIR submodule update --init"
+if [ ! -f "$PROJECT_DIR/AADInternals_python/AADInternals.py" ] || \
+   [ ! -d "$PROJECT_DIR/AADInternals_python/python_wcfbin/wcf" ]; then
+    warn "Submodules are missing. Run: git -C $PROJECT_DIR submodule update --init --recursive"
+fi
 
 say "Group $GROUP and user $ADMIN"
 getent group "$GROUP" >/dev/null || groupadd --system "$GROUP"

@@ -260,7 +260,7 @@ class ConfigurationPage(Page):
     def _browse(self, line):
         if self.ous is None:
             try:
-                self.ous = privileged.list_ous(self.ctx.conf_path)
+                self.ous = privileged.list_ous(self._new_doc(), self.ctx.conf_path)
             except (privileged.HelperError, ValueError) as e:
                 self.error.setText(f"Cannot read the organizational units: {e}")
                 return
