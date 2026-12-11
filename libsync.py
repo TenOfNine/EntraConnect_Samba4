@@ -419,7 +419,7 @@ ms-DS-ConsistencyGuid:: %s
      
             if self.callback_calculated_user != None:
                 data = self.callback_calculated_user(sambaobj=self.samdb_loc,entry=user,result=data)
-                SourceAnchor = data['SourceAnchor']
+                SourceAnchor = data['SourceAnchor'] if data else None
 
             if not SourceAnchor:
                 continue
@@ -467,7 +467,7 @@ ms-DS-ConsistencyGuid:: %s
 
                 if self.callback_calculated_device != None:
                     data = self.callback_calculated_device(sambaobj=self.samdb_loc,entry=device,result=data)
-                    SourceAnchor = data['SourceAnchor']
+                    SourceAnchor = data['SourceAnchor'] if data else None
 
                 if not data:
                     continue
@@ -506,7 +506,7 @@ ms-DS-ConsistencyGuid:: %s
 
             if self.callback_calculated_group != None:
                 data = self.callback_calculated_group(sambaobj=self.samdb_loc,entry=group,result=data)
-                SourceAnchor = data['SourceAnchor']
+                SourceAnchor = data['SourceAnchor'] if data else None
 
             if not data:
                 continue
