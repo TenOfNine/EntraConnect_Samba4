@@ -53,6 +53,106 @@ This makes it possible to calculate deletions based on the last send and therefo
 calculate_deletions_based_on_last_sync=True
 ```
 
+# Protection against accidental deletions
+
+A wrong filter or an incomplete answer from Samba makes objects look deleted. With `do_delete=True`, a run therefore counts all pending deletions of users, groups and devices first. If there are more than `max_deletions` (default 10), the run fails before it sends or deletes anything:
+
+```
+max_deletions = 10
+```
+
+`0` allows no deletion at all. The log then has an entry of type `error` with the action `deletion_limit` and the objects concerned. No changes, including new passwords, reach Entra until this is resolved, so look at failed runs. A dry run logs the same error and still lists every deletion. If the deletions are right, allow them for one run:
+
+```
+/opt/sync-azure/run_sync.sh --max-deletions 40
+```
+
+A dry run (`--dryrun`, or `dry_run=True`) does not change Entra: it also does not set up the application, renew its certificate, enable directory synchronization or change the single sign-on password.
+
+# Desktop interface and scheduled runs (Debian 13)
+
+`run_ui.sh` starts a desktop program to change the configuration step by step, start runs and look at past runs and synchronized objects. Runs are scheduled by a systemd timer instead of cron or `--service-mode`.
+
+Install, as root, after the installation steps above and with your `azure.conf` in place:
+
+```
+/opt/sync-azure/deploy/install.sh --user ADMIN --move-state
+```
+
+This installs the Debian packages (PySide6 included), creates the group `entrasync` and adds `ADMIN` to it, makes the log and the state database readable for that group (`--move-state` moves the database from `/root` to `/var/lib/entra-sync` and updates `dbpath`; it refuses if both files exist), makes the configuration readable for root only, and installs:
+
+* `entra-sync@.service` with the instances `timer`, `delta`, `full` (`--force`) and `preview` (`--dryrun`), and `entra-sync.timer`, which starts a delta run every 30 minutes
+* a polkit rule that lets members of `entrasync` start `entra-sync@delta|full|preview.service` without a password
+* a logrotate rule for the log, and a menu entry "Samba Sync Manager"
+
+The configuration holds the password of an account that can read all password hashes. Opening or saving it, listing OUs and testing the connection therefore run `ui/helper.py` as root through `pkexec`, which asks for your password. The other pages use a copy without passwords, proxy credentials and comments, `/var/lib/entra-sync/view-….conf`. `install.sh`, every run and every save in the interface update it.
+
+A run that is still active after 4 hours is ended (`TimeoutStartSec` in `entra-sync@.service`), so that a hanging run cannot stop synchronization for good. For a very large first synchronization, raise it with `systemctl edit entra-sync@.service` or do that run in a terminal.
+
+The timer is not enabled by the installation. Enable it once no other host or cron job synchronizes the tenant:
+
+```
+systemctl enable --now entra-sync.timer
+```
+
+`install.sh --enable-timer` does the same, unless it finds a cron job or another service that still starts `run_sync`.
+
+## Microsoft Entra tasks in the interface
+
+The page "Microsoft Entra" shows the application identity (from the last run's log) and runs, as root, the tasks that need an administrator sign-in or the certificate: set up the application identity, verify, renew the certificate, enable directory synchronization in the tenant (once, before the first run) and renew the seamless single sign-on password (every 30 days while it is enabled). Sign-in uses a device code: the interface shows the code and opens the sign-in page. The same tasks work in a terminal:
+
+```
+python3 -m ui.entra_actions verify /etc/azureconf/azure.conf
+```
+
+In "Configuration", step "Connect to Samba", "Test connection" checks the connection with the entered values, counts the users, groups and computers the current filters find and checks that a password hash can be read (on a member server this needs the right to replicate directory changes).
+
+## Entra certificate: validity, renewal and recovery
+
+The synchronization signs in to Microsoft Entra as the application "Samba4-Python-Entra-Sync" with a self-signed certificate kept in `entra_aba_dir`. New certificates are valid for `entra_certificate_days` days (7 to 365, default 90):
+
+```
+entra_certificate_days = 90
+```
+
+Each run renews the certificate when a third of that validity is left, at most 30 days before it expires; the interface warns at half of that, at most 14 days. A changed validity applies to the next certificate.
+
+Renewal proves possession of the current key, so an expired certificate cannot be renewed by a run. "Recover expired certificate" on the page "Microsoft Entra" (or `python3 -m ui.entra_actions recover-certificate /etc/azureconf/azure.conf`) then registers a new certificate on the existing application with an administrator's device-code sign-in. It replaces the application's certificates in Entra, so it refuses to run while another certificate of the application is still valid; the synchronized objects are not touched.
+
+## Offline installation (Debian 13)
+
+For a host without internet access, build an installation bundle on any
+Debian 13 (amd64) machine that has internet access, as root:
+
+```
+apt install mmdebstrap dpkg-dev git
+git clone --recurse-submodules -b claude/entra-connect-ui https://github.com/TenOfNine/EntraConnect_Samba4.git /root/ssm-src
+/root/ssm-src/deploy/offline/build-bundle.sh /root/ssm-out
+```
+
+The archive in `/root/ssm-out` (about 130 MB) contains the program files with
+submodules, all Debian packages needed including their dependencies, and
+`install-offline.sh`. Copy it to the target host together with the `.sha256`
+file, then as root:
+
+```
+sha256sum -c samba-sync-manager-offline-*.tar.gz.sha256
+tar -xzf samba-sync-manager-offline-*.tar.gz
+cd samba-sync-manager-offline-*/
+./install-offline.sh --user ADMIN --move-state
+```
+
+`install-offline.sh` uses the bundle as its only package source, copies the
+program to `/opt/sync-azure` (an existing directory is moved aside) and runs
+`deploy/install.sh`. `/etc/azureconf/azure.conf` must exist before.
+
+## Moving to a new host
+
+1. Stop synchronization on the old host (cron job, service or timer). Two hosts must never synchronize the same tenant at the same time.
+2. Copy from the old host: `/etc/azureconf/azure.conf`, the certificate directory (`entra_aba_dir`, default `/root/entra_aba`), the state database (`dbpath`, default `/root/last_send_azuread.db`), the callback directory if you use one, and optionally the log (`/var/log/azure_ad_sync`) to keep the run history. Without the state database the first run sends everything again (from the timer or the interface this needs directory synchronization to be enabled in the tenant, as it is when you replace a host); with `calculate_deletions_based_on_last_sync=True` it also cannot calculate deletions.
+3. Install as described above, then start a preview run from the interface (or `systemctl start entra-sync@preview.service`) and check its entries in History.
+4. Enable the timer.
+
 # Warning
 
 * Please note that this project uses Microsoft APIs not officially documented. Microsoft may break compatibility at any time
@@ -256,6 +356,22 @@ cat /var/log/azure_ad_sync | jq 'select(.data.onPremisesSamAccountName == "luke.
 cat /var/log/azure_ad_sync | jq 'select(.data.onPremisesSamAccountName == "luke.skywalker") |  .timestamp, .type '
 ```
 
+
+## Runs in the log and overlapping runs
+
+Each run writes a `run_start` and a `run_end` entry. All entries of one run carry the same `run_id` and a `dry_run` flag, so dry runs (which now also go to the log file) can be told apart from real ones. `run_end` holds the status, the duration and the number of entries per type.
+
+```
+cat /var/log/azure_ad_sync | jq 'select(.type == "run_end") | .timestamp, .data.mode, .data.status, .data.counts'
+```
+
+Use `--trigger` to record what started a run (for example `timer`). Default: `service` in service mode, otherwise `cli`.
+
+Only one run can be active at a time. A second run logs `run_skipped` and exits with code 75. The lock file defaults to the db path with `.lock` appended:
+
+```
+lockfile = /root/last_send_azuread.db.lock
+```
 
 ## SSLError (SSLCertVerificationError)
 

@@ -26,8 +26,61 @@ logging.getLogger("adal-python").setLevel(logging.WARN)
 logger = logging.getLogger("azure_ad_sync")
 logger.setLevel(logging.INFO)
 
+# Set by run_sync.py for the duration of one run: run_id and dry_run are added
+# to every log entry, so entries can be grouped by run and preview runs told apart.
+log_context = {}
+# Number of log entries per type in the current run, reported in run_end.
+log_counters = {}
+
 def write_log_json_data(action,data):
-    logger.info(json.dumps({'type':action,'timestamp': str(datetime.datetime.utcnow()),'data':data}))
+    record = {'type':action,'timestamp': str(datetime.datetime.utcnow())}
+    record.update(log_context)
+    record['data'] = data
+    log_counters[action] = log_counters.get(action, 0) + 1
+    logger.info(json.dumps(record))
+
+class DeletionLimitExceeded(Exception):
+    """A run would delete more objects in Entra than max_deletions allows."""
+
+DEFAULT_MAX_DELETIONS = 10
+
+# (connect, read) seconds for requests that set no timeout of their own.
+DEFAULT_HTTP_TIMEOUT = (30, 300)
+
+def set_default_http_timeout():
+    """Give every request without a timeout DEFAULT_HTTP_TIMEOUT.
+
+    The submodule sends some requests without one; if Microsoft or a firewall never
+    answers, the run would wait forever, hold the lock and stop all later runs.
+    """
+    from requests.adapters import HTTPAdapter
+    if getattr(HTTPAdapter.send, '_default_timeout', False):
+        return
+    original = HTTPAdapter.send
+    def send(self, request, stream=False, timeout=None, *args, **kwargs):
+        return original(self, request, stream, DEFAULT_HTTP_TIMEOUT if timeout is None else timeout, *args, **kwargs)
+    send._default_timeout = True
+    HTTPAdapter.send = send
+
+def acquire_run_lock(path, wait=5):
+    """Return the open lock file, or None if another run holds it for `wait` seconds.
+
+    The interface probes the lock for an instant to show whether a run is active; the
+    short wait keeps such a probe from making a run skip.
+    """
+    import fcntl
+    import time
+    lock = open(path, 'a')
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                lock.close()
+                return None
+            time.sleep(0.1)
 
 def generate_password(length=127):
     special_chars = "!#$%()*+,-./:;=?@[\\]^_{|}~"
@@ -35,6 +88,72 @@ def generate_password(length=127):
     password += random.choices(string.ascii_letters + string.digits + special_chars, k=length - 4)
     random.shuffle(password)
     return ''.join(password)
+
+DEFAULT_CERTIFICATE_DAYS = 90
+
+def renewal_threshold(days):
+    """Days before expiry at which a run renews the certificate: a third of its validity,
+    at most 30 (the submodule's own default for 90 days)."""
+    return max(1, min(30, int(days) // 3))
+
+def configure_certificate_lifetime(days, read_only=False):
+    """Make the submodule create and renew certificates valid for `days` days, or, with
+    read_only, only use the existing certificate.
+
+    AADInternals.__init__ calls ensure_identity() with its defaults (90 days, renewal 30
+    days before expiry); the submodule offers no setting, so its reference is wrapped.
+    """
+    import functools
+    from AADInternals_python import AADInternals as module
+    if not 7 <= int(days) <= 365:
+        raise ValueError('entra_certificate_days must be between 7 and 365, not %s' % days)
+    original = getattr(module, '_unwrapped_ensure_identity', module.ensure_identity)
+    module._unwrapped_ensure_identity = original
+    if read_only:
+        module.ensure_identity = existing_identity
+    else:
+        module.ensure_identity = functools.partial(original, days=int(days), threshold=renewal_threshold(days))
+
+def existing_identity(base, tenant_id, **_):
+    """Read-only stand-in for the submodule's ensure_identity(), used by dry runs:
+    never creates the application, renews the certificate or removes old keys."""
+    from AADInternals_python import _aad_certificate_manager as acm
+    state = acm.read_state(base)
+    if not state or state.get('status') != 'ready':
+        raise RuntimeError('The Entra application identity in %s is not set up yet; a dry run does not create it' % base)
+    if state.get('tenant_id') != tenant_id:
+        raise RuntimeError('The certificate directory belongs to another tenant; no action was taken')
+    pwd = acm.password(base)
+    pfx = acm.active_pfx(base)
+    _, certificate = acm.load_pfx(pfx, pwd)
+    if certificate.not_valid_after_utc <= acm.now():
+        raise RuntimeError('PFX certificate expired: administrator intervention is required')
+    return {'app_id': state['app_id'], 'pfx_path': pfx, 'passphrase': pwd.decode('utf-8')}
+
+def certificate_status(entra_aba_dir):
+    """State of the Entra application identity in entra_aba_dir, without network access.
+
+    {'configured': False} before the first setup; otherwise tenant_id, app_id, status,
+    pending_rotation, retired_keys and, when ready, expires and days_remaining.
+    """
+    from pathlib import Path
+    from AADInternals_python import _aad_certificate_manager as acm
+
+    base = Path(entra_aba_dir).expanduser().resolve()
+    state = acm.read_state(base)
+    if not state:
+        return {'configured': False}
+    result = {'configured': True,
+              'tenant_id': state.get('tenant_id'),
+              'app_id': state.get('app_id'),
+              'status': state.get('status'),
+              'pending_rotation': bool(state.get('pending_cert')),
+              'retired_keys': len(state.get('retired', []))}
+    if state.get('status') == 'ready':
+        _, certificate = acm.load_pfx(acm.active_pfx(base), acm.password(base))
+        result['expires'] = acm.iso(certificate.not_valid_after_utc)
+        result['days_remaining'] = round((certificate.not_valid_after_utc - acm.now()).total_seconds() / 86400, 1)
+    return result
 
 class AdConnect():
 
@@ -59,9 +178,13 @@ class AdConnect():
         # Optional retry policy for Entra permission propagation, see
         # acquire_application_token(). None waits forever.
         self.retry=None
+        # Validity of new Entra certificates in days (azure.conf: entra_certificate_days).
+        self.certificate_days=DEFAULT_CERTIFICATE_DAYS
 
     def connect(self):
         if not self.az:
+            set_default_http_timeout()
+            configure_certificate_lifetime(self.certificate_days, read_only=self.dry_run)
             self.az = AADInternals(proxies=self.proxiesconf,
                                    tenant_id=self.tenant_id,
                                    entra_aba_dir=self.entra_aba_dir,
@@ -74,20 +197,35 @@ class AdConnect():
 
     def enable_ad_sync(self):
         self.connect()
-        self.az.set_adsyncenabled(enabledirsync=True)
-        
+        if not self.dry_run:
+            self.az.set_adsyncenabled(enabledirsync=True)
+
+    def ad_sync_enabled(self):
+        """Whether the tenant accepts directory synchronization, asked with the
+        application's own token: turning it on needs an administrator sign-in."""
+        self.connect()
+        try:
+            self.az.get_syncobjects(False)
+        except Exception as e:
+            if 'Identity synchronization is not yet activated for this company' in str(e):
+                return False
+            raise
+        return True
 
     def set_desktop_sso_enabled(self):
         self.connect()
-        self.az.set_desktop_sso_enabled(enable=True)
+        if not self.dry_run:
+            self.az.set_desktop_sso_enabled(enable=True)
 
     def set_desktop_sso(self, domain_name: str, password: str, computer_name: str = "AZUREADSSOACC", enable: bool = True):
         self.connect()
-        self.az.set_desktop_sso( domain_name, password, computer_name, enable)
+        if not self.dry_run:
+            self.az.set_desktop_sso( domain_name, password, computer_name, enable)
 
     def enable_password_hash_sync(self):
         self.connect()
-        self.az.set_sync_features(enable_features=['PasswordHashSync'])
+        if not self.dry_run:
+            self.az.set_sync_features(enable_features=['PasswordHashSync'])
 
     def send_obj_to_az(self,entry):
         self.connect()
@@ -138,20 +276,54 @@ class AdConnect():
                 continue
             self.dict_az_group[group["onPremisesImmutableId"]] = group
 
-        return None
+        if self.sync_device:
+            self.dict_az_devices = self.get_dict_az_devices()
+
+    def get_dict_az_devices(self):
+        """Return the devices Entra holds as synchronized from on-premises, by SourceAnchor.
+
+        They come from the Entra synchronization objects (ReadBackAzureADSyncObjects),
+        whose CloudAnchor starts with "Device_". Unlike the Graph "devices" endpoint,
+        this needs no Graph permission beyond what the application already has.
+        """
+        self.connect()
+        result = {}
         try:
-            list_devices = self.az.list_devices(select="onPremisesImmutableId,id")
+            sync_objects = self.az.get_syncobjects(False)
         except Exception as e:
             if 'Identity synchronization is not yet activated for this company' in str(e):
-                list_devices = []
+                sync_objects = []
             else:
                 raise
 
-        if self.sync_device:
-            for device in list_devices:
-                if not device.get('onPremisesImmutableId'):
-                    continue
-                self.dict_az_devices[user["onPremisesImmutableId"]] = device
+        if isinstance(sync_objects, dict):
+            sync_objects = [sync_objects]
+
+        for entry in sync_objects:
+            if not isinstance(entry, dict):
+                continue
+            properties = (entry.get('b:PropertyValues') or {}).get('c:KeyValueOfstringanyType') or []
+            if isinstance(properties, dict):
+                properties = [properties]
+            values = {}
+            for prop in properties:
+                value = prop.get('c:Value')
+                if isinstance(value, dict):
+                    value = value.get('#text')
+                values[prop.get('c:Key')] = value
+
+            cloudanchor = values.get('CloudAnchor') or ''
+            sourceanchor = values.get('SourceAnchor')
+            if not cloudanchor.startswith('Device_') or not sourceanchor:
+                continue
+            result[sourceanchor] = {'SourceAnchor': sourceanchor,
+                                    'CloudAnchor': cloudanchor,
+                                    'displayName': values.get('DisplayName'),
+                                    'usertype': 'Device'}
+
+        write_log_json_data('entra_synchronized_devices', {'source': 'ReadBackAzureADSyncObjects',
+                                                           'count': len(result)})
+        return result
 
     def send_hashnt(self,hashnt,sourceanchor):
         self.connect()
@@ -419,7 +591,7 @@ ms-DS-ConsistencyGuid:: %s
      
             if self.callback_calculated_user != None:
                 data = self.callback_calculated_user(sambaobj=self.samdb_loc,entry=user,result=data)
-                SourceAnchor = data['SourceAnchor']
+                SourceAnchor = data['SourceAnchor'] if data else None
 
             if not SourceAnchor:
                 continue
@@ -467,7 +639,7 @@ ms-DS-ConsistencyGuid:: %s
 
                 if self.callback_calculated_device != None:
                     data = self.callback_calculated_device(sambaobj=self.samdb_loc,entry=device,result=data)
-                    SourceAnchor = data['SourceAnchor']
+                    SourceAnchor = data['SourceAnchor'] if data else None
 
                 if not data:
                     continue
@@ -506,7 +678,7 @@ ms-DS-ConsistencyGuid:: %s
 
             if self.callback_calculated_group != None:
                 data = self.callback_calculated_group(sambaobj=self.samdb_loc,entry=group,result=data)
-                SourceAnchor = data['SourceAnchor']
+                SourceAnchor = data['SourceAnchor'] if data else None
 
             if not data:
                 continue

@@ -9,6 +9,10 @@ proxy =
 ;remove accounts with a "sourceanchor" online and not found in samba
 do_delete=True
 
+;a run that would delete more users, groups and devices than this in total sends and deletes
+;nothing and fails (default 10, 0 allows no deletion). For one run: run_sync.py --max-deletions N
+max_deletions=10
+
 ;sync device for hybrid join (write service_connection_point_existe in samba for HYBRID JOIN) 
 ;https://learn.microsoft.com/en-us/azure/active-directory/devices/device-registration-how-it-works#hybrid-azure-ad-joined-in-managed-environments
 sync_device=False
@@ -36,9 +40,9 @@ warning_duplicate_mail_value=True
 ; Microsoft Entra needs time to propagate the application permissions after the
 ; initial setup or a certificate rotation. Until they appear, Entra issues an
 ; access token without the required roles and the script asks again.
-; By default it asks forever, which is what an interactive install wants but
-; hangs a service cycle. Set token_retry_max to a positive value so the cycle
-; fails, is logged, and is retried on the next synchronization_interval_service.
+; By default it asks forever in a terminal, which is what an interactive install
+; wants, and 10 times without one (timer, cron, service). The run then fails, is
+; logged, and is retried at the next scheduled run.
 ;token_retry_max = 10
 ; Seconds between attempts (default 60).
 ;token_retry_sleep = 60
@@ -47,3 +51,6 @@ warning_duplicate_mail_value=True
 ;token_retry_sleep_increment_by = 0
 ;token_retry_sleep_multiplier = 1
 
+; Validity in days of new Entra application certificates (7-365, default 90).
+; Runs renew the certificate when a third of this is left, at most 30 days before expiry.
+;entra_certificate_days = 90

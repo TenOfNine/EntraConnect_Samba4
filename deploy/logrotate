@@ -1,0 +1,11 @@
+# Installed by deploy/install.sh. Keeps about two months of runs; the interface
+# shows the history of the current file only.
+@LOGFILE@ {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 root entrasync
+}
