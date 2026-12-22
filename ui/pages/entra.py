@@ -26,7 +26,7 @@ CODE_RE = re.compile(r"enter the code\s+([A-Z0-9-]{6,})")
 ACTIONS = [
     ("verify", "Verify", "Check that Microsoft issues access tokens for the certificate. Changes nothing.", None),
     ("renew-certificate", "Renew certificate",
-     "Renews the certificate if it expires within 30 days. Each run does this on its own; use this when the "
+     "Renews the certificate if a third of its validity or less is left (at most 30 days). Each run does this on its own; use this when the "
      "overview reports that renewal failed.", None),
     ("enable-dirsync", "Enable directory synchronization",
      "Turns on directory synchronization (and password hash synchronization, if configured) in the tenant. "

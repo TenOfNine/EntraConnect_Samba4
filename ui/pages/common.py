@@ -60,7 +60,7 @@ def entry_summary(entry):
     if entry.get("type") == "error":
         tb = data.get("traceback") or ""
         last = tb.strip().splitlines()[-1] if tb.strip() else ""
-        return " – ".join(x for x in (data.get("action", ""), last) if x)
+        return " – ".join(x for x in (data.get("action", ""), last or data.get("message", "")) if x)
     if entry.get("type") in ("run_start", "run_end", "run_skipped"):
         return ", ".join(f"{k}={v}" for k, v in data.items() if k in ("mode", "trigger", "status", "reason", "duration_seconds"))
     return ""

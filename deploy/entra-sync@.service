@@ -13,4 +13,7 @@ Type=oneshot
 ExecStart=@PROJECT_DIR@/deploy/run_unit.sh %i
 # 75: another run was in progress, this one was skipped (see run_sync.py).
 SuccessExitStatus=75
+# A oneshot unit has no time limit by default, and the timer starts no new run while one
+# is still active: end a run that hangs, so the next one can start.
+TimeoutStartSec=4h
 UMask=0027

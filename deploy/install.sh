@@ -69,23 +69,32 @@ if [ ! -f "$PROJECT_DIR/AADInternals_python/AADInternals.py" ] || \
     warn "Submodules are missing. Run: git -C $PROJECT_DIR submodule update --init --recursive"
 fi
 
+DBPATH=$(conf_get dbpath)
+NEW_DB="$STATE_DIR/$(basename "$DBPATH")"
+if [ "$MOVE_STATE" -eq 1 ] && [ "$DBPATH" != "$NEW_DB" ] && [ -f "$DBPATH" ] && [ -f "$NEW_DB" ]; then
+    echo "Both $DBPATH and $NEW_DB exist. Nothing was changed.
+Decide which state database is current (usually the newer one), rename the other one, and run this again:" >&2
+    ls -l "$DBPATH" "$NEW_DB" >&2
+    exit 1
+fi
+
 say "Group $GROUP and user $ADMIN"
 getent group "$GROUP" >/dev/null || groupadd --system "$GROUP"
 usermod -aG "$GROUP" "$ADMIN"
 
 say "Permissions of the configuration"
-chgrp "$GROUP" "$(dirname "$CONF")" "$CONF"
-chmod 750 "$(dirname "$CONF")"
-chmod 640 "$CONF"
+# Only root: it holds the password of an account that may read all password hashes. The
+# interface reads a copy without secrets (ui/core/view.py). The directory is left alone.
+for f in "$CONF" "$CONF".bak-*; do
+    if [ -f "$f" ]; then chown root:root "$f"; chmod 600 "$f"; fi
+done
 
-DBPATH=$(conf_get dbpath)
-if [ "$MOVE_STATE" -eq 1 ] && [ "$(dirname "$DBPATH")" != "$STATE_DIR" ]; then
+install -d -o root -g "$GROUP" -m 2750 "$STATE_DIR"
+if [ "$MOVE_STATE" -eq 1 ] && [ "$DBPATH" != "$NEW_DB" ]; then
     say "Moving the state database to $STATE_DIR"
-    if [ -f "$(conf_get lockfile)" ] && ! flock -n "$(conf_get lockfile)" true; then
+    if [ -f "$(conf_get lockfile)" ] && ! flock -w 5 "$(conf_get lockfile)" true; then
         echo "A synchronization is running. Try again when it has finished." >&2; exit 1
     fi
-    install -d -o root -g "$GROUP" -m 2750 "$STATE_DIR"
-    NEW_DB="$STATE_DIR/$(basename "$DBPATH")"
     if [ -f "$DBPATH" ]; then mv "$DBPATH" "$NEW_DB"; fi
     rm -f "$DBPATH.lock"
     PYTHONPATH="$PROJECT_DIR" "$PY" -c 'import sys
@@ -97,10 +106,19 @@ if doc.has("lockfile"):
 print("backup:", doc.save())' "$CONF" "$NEW_DB"
     DBPATH=$NEW_DB
 fi
-if [ "$(dirname "$DBPATH")" = "$STATE_DIR" ]; then
-    install -d -o root -g "$GROUP" -m 2750 "$STATE_DIR"
-    if [ -f "$DBPATH" ]; then chgrp "$GROUP" "$DBPATH"; chmod 640 "$DBPATH"; fi
+if [ "$(dirname "$DBPATH")" = "$STATE_DIR" ] && [ -f "$DBPATH" ]; then
+    chgrp "$GROUP" "$DBPATH"; chmod 640 "$DBPATH"
 fi
+if [ ! -f "$DBPATH" ]; then
+    warn "There is no state database at $DBPATH. The first run sends all objects again.
+  If this host replaces another one, copy the database from there first."
+fi
+PYTHONPATH="$PROJECT_DIR" "$PY" -c 'import sys
+from ui.core import view
+view.write(sys.argv[1])' "$CONF"
+VIEW=$(PYTHONPATH="$PROJECT_DIR" "$PY" -c 'import sys
+from ui.core import view
+print(view.path_for(sys.argv[1]))' "$CONF")
 
 LOGFILE=$(conf_get logfile)
 say "Log file $LOGFILE"
@@ -132,7 +150,7 @@ for unit_file in $(grep -ls "run_sync" /etc/systemd/system/*.service /lib/system
 done
 
 say "Checking what $ADMIN can read"
-for f in "$CONF" "$LOGFILE" "$DBPATH"; do
+for f in "$VIEW" "$LOGFILE" "$DBPATH"; do
     if [ ! -e "$f" ]; then
         echo "  $f: does not exist yet (created by the first run)"
     elif runuser -u "$ADMIN" -- test -r "$f"; then
@@ -141,6 +159,10 @@ for f in "$CONF" "$LOGFILE" "$DBPATH"; do
         warn "$ADMIN cannot read $f.$( [ "$f" = "$DBPATH" ] && echo " Run again with --move-state.")"
     fi
 done
+
+if runuser -u "$ADMIN" -- test -r "$CONF"; then
+    warn "$ADMIN can read $CONF, which holds the password of the Samba account."
+fi
 
 if [ "$ENABLE_TIMER" -eq 1 ] && [ "$OTHER_SCHEDULER" -eq 1 ]; then
     say "Scheduled runs are NOT enabled: something else still starts run_sync (see above)."

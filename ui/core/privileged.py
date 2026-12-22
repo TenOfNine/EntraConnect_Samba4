@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+from . import config
+
 HELPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "helper.py")
 TIMEOUT = 300
 
@@ -27,6 +29,14 @@ def _run(command, conf, input_text=None):
     if p.returncode != 0:
         raise HelperError((p.stderr or p.stdout).strip() or f"helper exited with code {p.returncode}")
     return json.loads(p.stdout)
+
+
+def read_config(conf):
+    """The configuration as a ConfigDocument, asking for the password if only root can read it."""
+    try:
+        return config.ConfigDocument.load(conf)
+    except PermissionError:
+        return config.ConfigDocument(_run("read-config", conf)["text"], conf)
 
 
 def save_config(doc, conf):

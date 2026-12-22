@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tasks of the interface that need root, run through pkexec:
 
+  helper.py read-config CONF          prints {"text": ...}; only root can read the file,
+                                      because it holds a password
   helper.py save-config CONF          new file content on stdin; prints {"backup": path}
   helper.py list-ous CONF             configuration text on stdin (may be unsaved); prints
                                       the OUs and top containers of the domain as JSON
@@ -18,12 +20,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ui.core import config  # noqa: E402
+from ui.core import config, view  # noqa: E402
 
 MAX_CONFIG_BYTES = 1024 * 1024
 # Containers below the domain that hold no users, groups or computers to synchronize.
 SYSTEM_CONTAINERS = {"cn=system", "cn=program data", "cn=foreignsecurityprincipals", "cn=managed service accounts",
                      "cn=lostandfound", "cn=infrastructure", "cn=ntds quotas", "cn=keys", "cn=tpm devices"}
+
+
+def read_config(conf):
+    with open(conf, encoding="utf-8") as f:
+        text = f.read(MAX_CONFIG_BYTES + 1)
+    if len(text) > MAX_CONFIG_BYTES:
+        raise SystemExit("configuration too large")
+    print(json.dumps({"text": text}))
 
 
 def save_config(conf):
@@ -34,6 +44,10 @@ def save_config(conf):
         raise SystemExit("configuration too large")
     doc = config.ConfigDocument(text, conf)
     backup = doc.save(conf)     # checks the text, keeps mode and owner, writes a backup
+    try:
+        view.write(conf)
+    except OSError as e:        # the next run writes it again
+        print(f"overview copy not updated: {e}", file=sys.stderr)
     print(json.dumps({"backup": backup}))
 
 
@@ -184,7 +198,7 @@ def entra_action(action, conf):
     return child.wait()
 
 
-COMMANDS = {"save-config": save_config, "list-ous": list_ous, "samba-test": samba_test,
+COMMANDS = {"read-config": read_config, "save-config": save_config, "list-ous": list_ous, "samba-test": samba_test,
             "entra-status": entra_status}
 
 

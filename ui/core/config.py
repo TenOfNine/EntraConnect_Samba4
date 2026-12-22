@@ -1,7 +1,9 @@
 """Read and change azure.conf without losing comments, blank lines or key spelling.
 
 configparser drops comments when it writes a file, so changes are made line by line on
-the original text. Keys are matched case-insensitively, as configparser reads them.
+the original text. Keys are matched case-insensitively, as configparser reads them. Values are
+handed out as run_sync.py sees them: configparser reads "%%" as "%", so a "%" is doubled
+when a value is written.
 """
 import configparser
 import datetime
@@ -61,9 +63,37 @@ class ConfigDocument:
                 return i, m
         return None
 
-    def get(self, key, default=None, section=SECTION):
+    def raw(self, key, default=None, section=SECTION):
+        """The value as written in the file."""
         found = self._find(key, section)
         return found[1].group("value") if found else default
+
+    def _parser(self):
+        parser = configparser.ConfigParser()
+        parser.read_string(self.text())
+        return parser
+
+    def get(self, key, default=None, section=SECTION):
+        """The value run_sync.py gets; the raw text where configparser refuses it."""
+        value = self.raw(key, None, section)
+        if value is None:
+            return default
+        if "%" in value:
+            try:
+                return self._parser().get(section, key)
+            except configparser.Error:
+                return value
+        return value
+
+    def readable(self, key, section=SECTION):
+        """False if run_sync.py would fail on this option (a single "%")."""
+        if "%" not in self.raw(key, "", section):
+            return True
+        try:
+            self._parser().get(section, key)
+        except configparser.InterpolationError:
+            return False
+        return True
 
     def has(self, key, section=SECTION):
         return self._find(key, section) is not None
@@ -79,7 +109,7 @@ class ConfigDocument:
         raise ValueError(f"{key} = {value!r} is not a boolean")
 
     def options(self, section=SECTION):
-        """All active options of a section as {key: value}, keys as written in the file."""
+        """All active options of a section as {key: raw value}, keys as written in the file."""
         rng = self._section_range(section)
         result = {}
         if rng:
@@ -99,6 +129,7 @@ class ConfigDocument:
         value = str(value)
         if "\n" in value or "\r" in value:
             raise ValueError("values cannot span lines")
+        value = value.replace("%", "%%")
         found = self._find(key, section)
         if found:
             i, m = found
@@ -129,23 +160,27 @@ class ConfigDocument:
             self.lines[i] = ";" + self.lines[i].lstrip()
 
     def diff(self, other, section=SECTION):
-        """[(key, old value or None, new value or None)] from self to other."""
+        """[(key, old value or None, new value or None)] from self to other. An option that
+        run_sync.py could not read before is listed even if its value looks the same."""
         old = {k.lower(): (k, v) for k, v in self.options(section).items()}
         new = {k.lower(): (k, v) for k, v in other.options(section).items()}
         changes = []
         for low in sorted(set(old) | set(new)):
             o, n = old.get(low), new.get(low)
             if (o[1] if o else None) != (n[1] if n else None):
-                changes.append(((n or o)[0], o[1] if o else None, n[1] if n else None))
+                changes.append(((n or o)[0], self.get(low, None, section), other.get(low, None, section)))
         return changes
 
     def check(self):
         """Raise if configparser, as used by run_sync.py, would read this text differently."""
-        parser = configparser.ConfigParser()
-        parser.read_string(self.text())
+        parser = self._parser()
         for key, value in self.options().items():
-            if parser.get(SECTION, key) != value:
-                raise ValueError(f"{key} would be read as {parser.get(SECTION, key)!r}, not {value!r}")
+            if parser.get(SECTION, key, raw=True) != value:
+                raise ValueError(f"{key} would be read differently by run_sync.py")
+            try:
+                parser.get(SECTION, key)
+            except configparser.InterpolationError:
+                raise ValueError(f'{key} contains a single "%"; write it as "%%"') from None
 
     def save(self, path=None, backup=True):
         """Write atomically, keeping mode and owner. Returns the backup path, if any."""
@@ -155,9 +190,10 @@ class ConfigDocument:
         st = os.stat(path) if os.path.exists(path) else None
         if backup and st:
             backup_path = f"{path}.bak-{datetime.datetime.now():%Y%m%d-%H%M%S}"
-            with open(path, "rb") as src, open(backup_path, "wb") as dst:
+            # Private from the start: the file holds a password.
+            fd = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with open(path, "rb") as src, os.fdopen(fd, "wb") as dst:
                 dst.write(src.read())
-            os.chmod(backup_path, st.st_mode & 0o777)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".azure.conf.")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:

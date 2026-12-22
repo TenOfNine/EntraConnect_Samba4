@@ -39,6 +39,49 @@ def write_log_json_data(action,data):
     log_counters[action] = log_counters.get(action, 0) + 1
     logger.info(json.dumps(record))
 
+class DeletionLimitExceeded(Exception):
+    """A run would delete more objects in Entra than max_deletions allows."""
+
+DEFAULT_MAX_DELETIONS = 10
+
+# (connect, read) seconds for requests that set no timeout of their own.
+DEFAULT_HTTP_TIMEOUT = (30, 300)
+
+def set_default_http_timeout():
+    """Give every request without a timeout DEFAULT_HTTP_TIMEOUT.
+
+    The submodule sends some requests without one; if Microsoft or a firewall never
+    answers, the run would wait forever, hold the lock and stop all later runs.
+    """
+    from requests.adapters import HTTPAdapter
+    if getattr(HTTPAdapter.send, '_default_timeout', False):
+        return
+    original = HTTPAdapter.send
+    def send(self, request, stream=False, timeout=None, *args, **kwargs):
+        return original(self, request, stream, DEFAULT_HTTP_TIMEOUT if timeout is None else timeout, *args, **kwargs)
+    send._default_timeout = True
+    HTTPAdapter.send = send
+
+def acquire_run_lock(path, wait=5):
+    """Return the open lock file, or None if another run holds it for `wait` seconds.
+
+    The interface probes the lock for an instant to show whether a run is active; the
+    short wait keeps such a probe from making a run skip.
+    """
+    import fcntl
+    import time
+    lock = open(path, 'a')
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                lock.close()
+                return None
+            time.sleep(0.1)
+
 def generate_password(length=127):
     special_chars = "!#$%()*+,-./:;=?@[\\]^_{|}~"
     password = [random.choice(string.ascii_lowercase), random.choice(string.ascii_uppercase), random.choice(string.digits), random.choice(special_chars)]
@@ -53,8 +96,9 @@ def renewal_threshold(days):
     at most 30 (the submodule's own default for 90 days)."""
     return max(1, min(30, int(days) // 3))
 
-def configure_certificate_lifetime(days):
-    """Make the submodule create and renew certificates valid for `days` days.
+def configure_certificate_lifetime(days, read_only=False):
+    """Make the submodule create and renew certificates valid for `days` days, or, with
+    read_only, only use the existing certificate.
 
     AADInternals.__init__ calls ensure_identity() with its defaults (90 days, renewal 30
     days before expiry); the submodule offers no setting, so its reference is wrapped.
@@ -65,7 +109,26 @@ def configure_certificate_lifetime(days):
         raise ValueError('entra_certificate_days must be between 7 and 365, not %s' % days)
     original = getattr(module, '_unwrapped_ensure_identity', module.ensure_identity)
     module._unwrapped_ensure_identity = original
-    module.ensure_identity = functools.partial(original, days=int(days), threshold=renewal_threshold(days))
+    if read_only:
+        module.ensure_identity = existing_identity
+    else:
+        module.ensure_identity = functools.partial(original, days=int(days), threshold=renewal_threshold(days))
+
+def existing_identity(base, tenant_id, **_):
+    """Read-only stand-in for the submodule's ensure_identity(), used by dry runs:
+    never creates the application, renews the certificate or removes old keys."""
+    from AADInternals_python import _aad_certificate_manager as acm
+    state = acm.read_state(base)
+    if not state or state.get('status') != 'ready':
+        raise RuntimeError('The Entra application identity in %s is not set up yet; a dry run does not create it' % base)
+    if state.get('tenant_id') != tenant_id:
+        raise RuntimeError('The certificate directory belongs to another tenant; no action was taken')
+    pwd = acm.password(base)
+    pfx = acm.active_pfx(base)
+    _, certificate = acm.load_pfx(pfx, pwd)
+    if certificate.not_valid_after_utc <= acm.now():
+        raise RuntimeError('PFX certificate expired: administrator intervention is required')
+    return {'app_id': state['app_id'], 'pfx_path': pfx, 'passphrase': pwd.decode('utf-8')}
 
 def certificate_status(entra_aba_dir):
     """State of the Entra application identity in entra_aba_dir, without network access.
@@ -120,7 +183,8 @@ class AdConnect():
 
     def connect(self):
         if not self.az:
-            configure_certificate_lifetime(self.certificate_days)
+            set_default_http_timeout()
+            configure_certificate_lifetime(self.certificate_days, read_only=self.dry_run)
             self.az = AADInternals(proxies=self.proxiesconf,
                                    tenant_id=self.tenant_id,
                                    entra_aba_dir=self.entra_aba_dir,
@@ -133,20 +197,35 @@ class AdConnect():
 
     def enable_ad_sync(self):
         self.connect()
-        self.az.set_adsyncenabled(enabledirsync=True)
-        
+        if not self.dry_run:
+            self.az.set_adsyncenabled(enabledirsync=True)
+
+    def ad_sync_enabled(self):
+        """Whether the tenant accepts directory synchronization, asked with the
+        application's own token: turning it on needs an administrator sign-in."""
+        self.connect()
+        try:
+            self.az.get_syncobjects(False)
+        except Exception as e:
+            if 'Identity synchronization is not yet activated for this company' in str(e):
+                return False
+            raise
+        return True
 
     def set_desktop_sso_enabled(self):
         self.connect()
-        self.az.set_desktop_sso_enabled(enable=True)
+        if not self.dry_run:
+            self.az.set_desktop_sso_enabled(enable=True)
 
     def set_desktop_sso(self, domain_name: str, password: str, computer_name: str = "AZUREADSSOACC", enable: bool = True):
         self.connect()
-        self.az.set_desktop_sso( domain_name, password, computer_name, enable)
+        if not self.dry_run:
+            self.az.set_desktop_sso( domain_name, password, computer_name, enable)
 
     def enable_password_hash_sync(self):
         self.connect()
-        self.az.set_sync_features(enable_features=['PasswordHashSync'])
+        if not self.dry_run:
+            self.az.set_sync_features(enable_features=['PasswordHashSync'])
 
     def send_obj_to_az(self,entry):
         self.connect()

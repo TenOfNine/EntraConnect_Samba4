@@ -39,7 +39,8 @@ STEPS = [
                    maximum=365, help="For new certificates (setup, renewal, recovery). Each run renews the "
                    "certificate when a third of this is left, at most 30 days before it expires."),
              Field("token_retry_max", "Token retries", kind="int",
-                   help="How often to ask for an access token while permissions propagate. Empty: forever."),
+                   help="How often to ask for an access token while permissions propagate. Empty: 10 times in "
+                   "scheduled runs, without limit in a terminal."),
              Field("token_retry_sleep", "Seconds between retries", kind="int", default=60),
              Field("token_retry_sleep_increment_by", "Wait increment (seconds)", kind="int", default=0),
              Field("token_retry_sleep_multiplier", "Wait multiplier", kind="int", default=1, minimum=1),
@@ -84,6 +85,9 @@ STEPS = [
              Field("enable_single_sign_on", "Seamless single sign-on", kind="bool", default=False,
                    help="Creating and renewing the AZUREADSSOACC account needs an interactive run."),
              Field("do_delete", "Delete objects in Entra that are gone on-premises", kind="bool", required=True),
+             Field("max_deletions", "Deletion limit per run", kind="int", default=10,
+                   help="A run that would delete more users, groups and devices than this changes nothing and "
+                        "fails. 0 allows no deletion at all."),
              Field("calculate_deletions_based_on_last_sync", "Calculate deletions from the last sync",
                    kind="bool", default=False,
                    help="Faster: compares with the state database instead of asking Microsoft Entra."),
@@ -152,7 +156,7 @@ def apply(doc, f, value):
         if doc.has(f.key):
             doc.unset(f.key)
         return
-    if doc.get(f.key) != value:
+    if doc.get(f.key) != value or not doc.readable(f.key):
         doc.set(f.key, value)
 
 
@@ -175,6 +179,15 @@ def warnings(old, new):
                       "filter will be deleted in Microsoft Entra at the next run. Consider a preview run first.")
     if b(old, "dry_run") and not b(new, "dry_run"):
         result.append("Staging mode is turned off. The next run changes Microsoft Entra.")
+    def limit(doc):
+        try:
+            return int(doc.get("max_deletions") or FIELDS["max_deletions"].default)
+        except ValueError:
+            return FIELDS["max_deletions"].default
+
+    if b(new, "do_delete") and limit(new) > limit(old):
+        result.append(f"The deletion limit rises from {limit(old)} to {limit(new)} objects per run. Check a preview "
+                      "run first, and lower the limit again after an exceptional clean-up.")
     if not b(old, "do_delete") and b(new, "do_delete"):
         result.append("Deletion is turned on. Objects missing on-premises will be deleted in Microsoft Entra.")
     if not b(old, "sync_device") and b(new, "sync_device") and b(new, "do_delete"):

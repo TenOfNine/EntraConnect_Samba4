@@ -13,7 +13,6 @@ in a terminal or under the pseudo-terminal of ui/helper.py:
                      replace an expired certificate: a new one is registered on the
                      existing application by an administrator (device-code sign-in)
 """
-import fcntl
 import logging
 import os
 import sys
@@ -127,6 +126,7 @@ def verify(s):
     require_identity(s)
     from AADInternals_python.AADInternals import GRAPH_SCOPE
     azure = s.adconnect()
+    azure.dry_run = True    # use the certificate as it is, without renewing it
     azure.connect()
     say("OK: Microsoft issued a synchronization access token.")
     azure.az.get_token(scopes=[GRAPH_SCOPE])
@@ -263,8 +263,8 @@ def recover_certificate(s):
         say("Recovered: the synchronization signs in with the new certificate.")
 
 
-HANDLERS = {"recover-certificate": recover_certificate,"setup": setup, "verify": verify, "renew-certificate": renew_certificate,
-            "enable-dirsync": enable_dirsync, "renew-sso": renew_sso}
+HANDLERS = {"setup": setup, "verify": verify, "renew-certificate": renew_certificate,
+            "enable-dirsync": enable_dirsync, "renew-sso": renew_sso, "recover-certificate": recover_certificate}
 
 
 def main(argv):
@@ -274,6 +274,7 @@ def main(argv):
     s = Settings(conf)
 
     import libsync
+    libsync.set_default_http_timeout()
     handlers = []
     try:
         handlers.append(logging.FileHandler(s.paths["logfile"]))
@@ -282,10 +283,8 @@ def main(argv):
     logging.basicConfig(level=logging.WARNING, format="%(message)s", handlers=handlers or None, force=True)
 
     # Same lock as run_sync.py: no maintenance while a run is active, and no run meanwhile.
-    lock = open(s.paths["lockfile"], "a")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    lock = libsync.acquire_run_lock(s.paths["lockfile"])
+    if lock is None:
         say("A synchronization is running. Try again when it has finished.")
         return EXIT_LOCKED
 

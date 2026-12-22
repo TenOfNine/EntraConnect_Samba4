@@ -1,6 +1,7 @@
 from PySide6.QtWidgets import QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QPushButton
 
 from ..core import runlog, systemd
+from ..core.schema import FIELDS
 from .base import Page, styled_label
 from .common import STATUS_TEXT, local_time
 from .entra import describe_certificate, latest_certificate_entry, warn_days
@@ -123,7 +124,7 @@ class OverviewPage(Page):
 
         self._fill(self.feature_form, [
             (label + ":", "Enabled" if flag(key, default) else "Disabled", None) for key, label, default in FEATURES
-        ])
+        ] + [("Deletion limit per run:", doc.get("max_deletions") or str(FIELDS["max_deletions"].default), None)])
 
         self.message.setText("\n".join(messages))
         self.message.setVisible(bool(messages))

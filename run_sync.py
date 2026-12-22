@@ -9,7 +9,6 @@ import time
 import configparser
 import traceback
 import argparse
-import fcntl
 import uuid
 from peewee import SqliteDatabase,CharField,Model,TextField,DateTimeField
 
@@ -25,6 +24,7 @@ parser.add_argument('--service-mode', action=argparse.BooleanOptionalAction,dest
 parser.add_argument('--force', action=argparse.BooleanOptionalAction,dest='force',help='Force synchronization of all objects',default=False)
 parser.add_argument('--dryrun', action=argparse.BooleanOptionalAction,dest='dryrun',help='simulate a send but does not actually perform the actions',default=None)
 parser.add_argument('--trigger', dest='trigger', default=None,help='what started this run, written to the log (for example timer, ui, cli). Default: service in service mode, otherwise cli')
+parser.add_argument('--max-deletions', dest='max_deletions', type=int, default=None,help='allow this many deletions in Entra for this run, instead of max_deletions from the configuration (default 10)')
 
 args = parser.parse_args()
 
@@ -61,6 +61,13 @@ calculate_deletions_based_on_last_sync = False
 if config.has_option('common', 'calculate_deletions_based_on_last_sync'):
     calculate_deletions_based_on_last_sync = config.getboolean('common', 'calculate_deletions_based_on_last_sync')
 
+# A run that would delete more objects than this stops before it changes anything.
+max_deletions = args.max_deletions
+if max_deletions is None:
+    max_deletions = config.getint('common', 'max_deletions', fallback=libsync.DEFAULT_MAX_DELETIONS)
+if max_deletions < 0:
+    raise ValueError('max_deletions must not be negative')
+
 # Dry runs also go to the log file, so they appear in the run history. Every
 # entry carries run_id and dry_run (see libsync.log_context) to tell them apart.
 handlers = []
@@ -91,6 +98,25 @@ class AzureObject(Model):
 
 def hash_for_data(data):
     return hashlib.sha1(pickle.dumps(data)).hexdigest()
+
+def check_deletion_limit(planned):
+    """planned: {'user': [...], 'group': [...], 'device': [...]} of objects to delete in Entra.
+
+    Above max_deletions, a real run stops before anything is sent or deleted, because the
+    usual cause is a wrong filter or an incomplete answer from Samba, which would also
+    damage group memberships. A dry run logs the error and goes on to list the deletions.
+    """
+    total = sum(len(objects) for objects in planned.values())
+    if total <= max_deletions:
+        return
+    message = ('%s objects would be deleted in Entra, more than max_deletions = %s allows. ' % (total, max_deletions)
+               + ('A real run would stop here without changing Entra.' if dry_run else 'Nothing was sent or deleted. ')
+               + ('' if dry_run else 'Check the filters and a dry run; if the deletions are right, raise max_deletions '
+                  'or run once with --max-deletions %s.' % total))
+    write_log_json_data('error', dict({'action': 'deletion_limit', 'message': message, 'planned': total,
+                                       'max_deletions': max_deletions}, **planned))
+    if not dry_run:
+        raise libsync.DeletionLimitExceeded(message)
 
 def run_sync(force=False,from_db=False):
 
@@ -134,6 +160,10 @@ def run_sync(force=False,from_db=False):
                             ('token_retry_sleep_multiplier', 'sleep_increment_multiplier')):
         if config.has_option('common', option):
             azure.retry[keyword] = config.getint('common', option)
+    # Without a terminal nobody can interrupt an endless wait, and it would block every
+    # later run, so scheduled runs give up after 10 attempts unless configured.
+    if 'max_retries' not in azure.retry and not sys.stdin.isatty():
+        azure.retry['max_retries'] = 10
 
     if config.has_option('common', 'entra_certificate_days'):
         azure.certificate_days = config.getint('common', 'entra_certificate_days')
@@ -239,7 +269,12 @@ def run_sync(force=False,from_db=False):
 
     if AzureObject.select(AzureObject.sourceanchor).first() == None :
         # enable ad sync
-        azure.enable_ad_sync()
+        if dry_run or sys.stdin.isatty():
+            azure.enable_ad_sync()
+        elif not azure.ad_sync_enabled():
+            raise RuntimeError('Directory synchronization is not enabled in the tenant. Enable it once with an '
+                               'administrator sign-in: "Enable directory synchronization" on the page "Microsoft '
+                               'Entra" of the interface, or run this script in a terminal.')
         write_log_json_data('enable_ad_sync',{"EnableDirSync":True})
 
         # enable password hash sync
@@ -266,7 +301,7 @@ def run_sync(force=False,from_db=False):
                         'domain_name': smb.domaine
                     }
                 )
-            if sys.stdin.isatty():
+            elif sys.stdin.isatty():
                 random_password = generate_password()
 
                 if not azure_ad_sso_user_exist:
@@ -297,6 +332,19 @@ def run_sync(force=False,from_db=False):
         else:
             azure.generate_all_dict()
 
+        if (not use_get_syncobjects) or from_db:
+            for g in AzureObject.select(AzureObject.sourceanchor,AzureObject.last_data_send).where(AzureObject.object_type=='group'):
+                azure.dict_az_group[g.sourceanchor] = json.loads(g.last_data_send)
+            if sync_device:
+                for d in AzureObject.select(AzureObject.sourceanchor,AzureObject.last_data_send).where(AzureObject.object_type=='device'):
+                    azure.dict_az_devices[d.sourceanchor] = json.loads(d.last_data_send)
+
+        check_deletion_limit({
+            'user': [u for u in azure.dict_az_user if u not in smb.dict_all_users_samba],
+            'group': [g for g in azure.dict_az_group if g not in smb.dict_all_group_samba],
+            'device': [d for d in azure.dict_az_devices if d not in smb.dict_all_device_samba] if sync_device else [],
+        })
+
         # Delete user in azure and not found in samba
         for user in azure.dict_az_user:
             if not user in smb.dict_all_users_samba:
@@ -311,10 +359,6 @@ def run_sync(force=False,from_db=False):
 
 
         # Delete group in azure and not found in samba
-        if (not use_get_syncobjects) or from_db:
-            for g in AzureObject.select(AzureObject.sourceanchor,AzureObject.last_data_send).where(AzureObject.object_type=='group'):
-                azure.dict_az_group[g.sourceanchor] = json.loads(g.last_data_send)
-
         for group in azure.dict_az_group:
             if not group in smb.dict_all_group_samba:
                 try:
@@ -328,11 +372,6 @@ def run_sync(force=False,from_db=False):
 
         # Delete device in azure and not found in samba
         if sync_device:
-
-            if (not use_get_syncobjects) or from_db:
-                for d in AzureObject.select(AzureObject.sourceanchor,AzureObject.last_data_send).where(AzureObject.object_type=='device'):
-                    azure.dict_az_devices[d.sourceanchor] = json.loads(d.last_data_send)
-
             for device in azure.dict_az_devices:
                 if not device in smb.dict_all_device_samba:
                     try:
@@ -519,15 +558,18 @@ def run_once():
     info = {'trigger': trigger, 'mode': run_mode(), 'force': bool(args.force), 'dry_run': dry_run,
             'deletions_from_last_sync': calculate_deletions_based_on_last_sync, 'pid': os.getpid()}
 
-    lock = open(lockfile, 'a')
+    lock = libsync.acquire_run_lock(lockfile)
+    if lock is None:
+        write_log_json_data('run_skipped', dict(info, reason='another run is in progress', lockfile=lockfile))
+        return False
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            write_log_json_data('run_skipped', dict(info, reason='another run is in progress', lockfile=lockfile))
-            return False
-
         write_log_json_data('run_start', info)
+        # Copy of the configuration without secrets, for the interface.
+        try:
+            from ui.core import view
+            view.write(azureconf)
+        except Exception as e:
+            write_log_json_data('interface_copy_failed', {'error': '%s: %s' % (type(e).__name__, e)})
         start = time.monotonic()
         # Lets the interface show when the Entra certificate expires without root access.
         try:
@@ -538,6 +580,9 @@ def run_once():
         status = 'success'
         try:
             run_sync(force=args.force,from_db=calculate_deletions_based_on_last_sync)
+        except libsync.DeletionLimitExceeded:
+            status = 'failed'       # already logged, with the objects concerned
+            raise
         except:
             status = 'failed'
             write_log_json_data("error",traceback.format_exc())
