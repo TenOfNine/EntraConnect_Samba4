@@ -76,6 +76,8 @@ class Samba:
 
 
 libsync.SambaInfo = Samba
+from ui.core import view  # noqa: E402
+view.write = lambda *_: None      # leave the copy of an installed system alone
 libsync.certificate_status = lambda _: {"configured": False}
 sys.argv = ["run_sync.py", *sys.argv[2:]]
 code = 0

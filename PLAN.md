@@ -54,11 +54,13 @@ Der Sync braucht root-Rechte. Ein Qt-Programm als root zu starten ist unter Linu
 unpraktisch, unter Wayland meist gar nicht möglich. Vorschlag:
 
 - Das Programm läuft unter dem normalen Benutzerkonto.
-- Lesen: Konfiguration, Protokoll und SQLite-Datei gehören der Gruppe `entrasync`, die
-  lesen darf. Der Administrator ist Mitglied dieser Gruppe.
+- Lesen: Protokoll und SQLite-Datei gehören der Gruppe `entrasync`, die lesen darf. Der
+  Administrator ist Mitglied dieser Gruppe.
+- Die Konfiguration darf nur root lesen, weil das Passwort des Samba-Kontos darin steht. Die
+  Übersicht nutzt eine Kopie ohne Geheimnisse (`ui/core/view.py`).
 - Läufe starten: Eine polkit-Regel erlaubt Mitgliedern von `entrasync`, die Units
   `entra-sync@*.service` ohne Passwort zu starten.
-- Konfiguration speichern und OU-Baum aus Samba lesen: Ein kleines Hilfsprogramm, das
+- Konfiguration öffnen und speichern, OU-Baum aus Samba lesen: Ein kleines Hilfsprogramm, das
   über `pkexec` mit root-Rechten läuft und nach dem Passwort fragt.
 
 ## Arbeitsschritte
@@ -80,12 +82,22 @@ unpraktisch, unter Wayland meist gar nicht möglich. Vorschlag:
   - Mit `calculate_deletions_based_on_last_sync=True` nimmt das Skript, wie schon für
     Benutzer und Gruppen, weiterhin die SQLite-Datei statt der Daten aus Entra.
 
-### Später zu entscheiden: Schutz vor versehentlichen Löschungen
+### Sicherheit nach der Durchsicht (erledigt)
 
-Entra Connect bricht einen Lauf ab, wenn er mehr als eine einstellbare Anzahl Objekte
-löschen würde (Standard 500, „prevent accidental deletes“). Dieses Projekt hat keine
-solche Grenze. Sie ließe sich für alle Objekttypen einbauen und in der Oberfläche
-einstellen.
+- **Löschgrenze** `max_deletions` (Standard 10, alle Objekttypen zusammen): Sind mehr
+  Löschungen fällig, sendet und löscht der Lauf nichts und endet mit Fehler.
+  `--max-deletions N` gilt für einen Lauf.
+- **Vorschau ohne Nebenwirkungen:** keine Aktivierung der Synchronisation, kein neues
+  SSO-Passwort, keine Zertifikatserneuerung oder Ersteinrichtung.
+- **Erster Lauf ohne Terminal** geht, wenn die Synchronisation im Tenant aktiv ist; sonst
+  sagt die Fehlermeldung, was zu tun ist.
+- **`%` in Werten** wird so gelesen und geschrieben, wie `run_sync.py` es erwartet.
+- **Hängende Läufe:** Zeitlimit für jede HTTP-Anfrage, höchstens 10 Token-Versuche ohne
+  Terminal, `TimeoutStartSec=4h` in der Unit.
+- **Sperre:** Ein Lauf wartet bis zu 5 Sekunden, damit die Statusabfrage der Oberfläche
+  ihn nicht verdrängt.
+- **`install.sh`:** lässt die Rechte des Konfigurationsordners unverändert, überschreibt keine
+  vorhandene SQLite-Datei und warnt, wenn keine da ist.
 
 ### 2. Erweiterungen in `run_sync.py` (erledigt)
 
@@ -97,7 +109,6 @@ einstellen.
   `run_skipped` und endet mit Exit-Code 75 (in der systemd-Unit später
   `SuccessExitStatus=75`).
 - Parameter `--trigger`.
-- Noch offen: Grenze für Löschungen (siehe oben).
 
 ### 3. Grundgerüst des Programms (erledigt)
 
@@ -147,7 +158,7 @@ Noch nicht auf einer echten VM getestet: Start über systemd, `pkexec` und polki
 - systemd: `entra-sync@.service` mit den Instanzen `timer` (Auslöser `timer`), `delta`,
   `full`, `preview` (Auslöser `manual`) und `entra-sync.timer` alle 30 Minuten.
 - polkit-Regel: Gruppe `entrasync` darf nur `entra-sync@delta|full|preview.service` starten.
-- Rechte: Konfiguration, Protokoll und SQLite-Datei für die Gruppe lesbar; `--move-state`
+- Rechte: Protokoll und SQLite-Datei für die Gruppe lesbar, Konfiguration nur für root; `--move-state`
   verlegt die SQLite-Datei nach `/var/lib/entra-sync` (setgid-Verzeichnis).
 - logrotate für das Protokoll (wöchentlich, 8 Generationen), Menüeintrag.
 - Der Timer wird nur mit `--enable-timer` eingeschaltet, und auch dann nicht, solange ein

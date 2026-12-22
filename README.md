@@ -53,6 +53,22 @@ This makes it possible to calculate deletions based on the last send and therefo
 calculate_deletions_based_on_last_sync=True
 ```
 
+# Protection against accidental deletions
+
+A wrong filter or an incomplete answer from Samba makes objects look deleted. With `do_delete=True`, a run therefore counts all pending deletions of users, groups and devices first. If there are more than `max_deletions` (default 10), the run fails before it sends or deletes anything:
+
+```
+max_deletions = 10
+```
+
+`0` allows no deletion at all. The log then has an entry of type `error` with the action `deletion_limit` and the objects concerned. No changes, including new passwords, reach Entra until this is resolved, so look at failed runs. A dry run logs the same error and still lists every deletion. If the deletions are right, allow them for one run:
+
+```
+/opt/sync-azure/run_sync.sh --max-deletions 40
+```
+
+A dry run (`--dryrun`, or `dry_run=True`) does not change Entra: it also does not set up the application, renew its certificate, enable directory synchronization or change the single sign-on password.
+
 # Desktop interface and scheduled runs (Debian 13)
 
 `run_ui.sh` starts a desktop program to change the configuration step by step, start runs and look at past runs and synchronized objects. Runs are scheduled by a systemd timer instead of cron or `--service-mode`.
@@ -63,13 +79,15 @@ Install, as root, after the installation steps above and with your `azure.conf` 
 /opt/sync-azure/deploy/install.sh --user ADMIN --move-state
 ```
 
-This installs the Debian packages (PySide6 included), creates the group `entrasync` and adds `ADMIN` to it, makes the configuration, the log and the state database readable for that group (`--move-state` moves the database from `/root` to `/var/lib/entra-sync` and updates `dbpath`), and installs:
+This installs the Debian packages (PySide6 included), creates the group `entrasync` and adds `ADMIN` to it, makes the log and the state database readable for that group (`--move-state` moves the database from `/root` to `/var/lib/entra-sync` and updates `dbpath`; it refuses if both files exist), makes the configuration readable for root only, and installs:
 
 * `entra-sync@.service` with the instances `timer`, `delta`, `full` (`--force`) and `preview` (`--dryrun`), and `entra-sync.timer`, which starts a delta run every 30 minutes
 * a polkit rule that lets members of `entrasync` start `entra-sync@delta|full|preview.service` without a password
 * a logrotate rule for the log, and a menu entry "Samba Sync Manager"
 
-Saving the configuration and listing OUs in the interface need root: they run `ui/helper.py` through `pkexec`, which asks for your password.
+The configuration holds the password of an account that can read all password hashes. Opening or saving it, listing OUs and testing the connection therefore run `ui/helper.py` as root through `pkexec`, which asks for your password. The other pages use a copy without passwords, proxy credentials and comments, `/var/lib/entra-sync/view-….conf`. `install.sh`, every run and every save in the interface update it.
+
+A run that is still active after 4 hours is ended (`TimeoutStartSec` in `entra-sync@.service`), so that a hanging run cannot stop synchronization for good. For a very large first synchronization, raise it with `systemctl edit entra-sync@.service` or do that run in a terminal.
 
 The timer is not enabled by the installation. Enable it once no other host or cron job synchronizes the tenant:
 
@@ -131,7 +149,7 @@ program to `/opt/sync-azure` (an existing directory is moved aside) and runs
 ## Moving to a new host
 
 1. Stop synchronization on the old host (cron job, service or timer). Two hosts must never synchronize the same tenant at the same time.
-2. Copy from the old host: `/etc/azureconf/azure.conf`, the certificate directory (`entra_aba_dir`, default `/root/entra_aba`), the state database (`dbpath`, default `/root/last_send_azuread.db`), the callback directory if you use one, and optionally the log (`/var/log/azure_ad_sync`) to keep the run history. Without the state database the first run sends everything again; with `calculate_deletions_based_on_last_sync=True` it also cannot calculate deletions.
+2. Copy from the old host: `/etc/azureconf/azure.conf`, the certificate directory (`entra_aba_dir`, default `/root/entra_aba`), the state database (`dbpath`, default `/root/last_send_azuread.db`), the callback directory if you use one, and optionally the log (`/var/log/azure_ad_sync`) to keep the run history. Without the state database the first run sends everything again (from the timer or the interface this needs directory synchronization to be enabled in the tenant, as it is when you replace a host); with `calculate_deletions_based_on_last_sync=True` it also cannot calculate deletions.
 3. Install as described above, then start a preview run from the interface (or `systemctl start entra-sync@preview.service`) and check its entries in History.
 4. Enable the timer.
 
